@@ -1,0 +1,164 @@
+'use strict';
+// Settings, API keys (encrypted with the OS keychain via Electron safeStorage)
+// and saved sessions, all under the app's userData folder.
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const DEFAULT_SETTINGS = {
+  provider: 'anthropic',
+  model: 'claude-opus-5-5',
+  effort: 'high',
+  permissionMode: 'ask',
+  providers: {},
+  voice: { sttProvider: 'openai', sttModel: '', ttsEngine: 'system', ttsProvider: 'openai', ttsModel: '', ttsVoice: '', autoSpeak: true, language: '' },
+  shell: 'auto',
+  compactAtTokens: 180000,
+  contextWindow: 128000,
+  ultracodeHours: 8,
+  webSearch: true,
+  refusalFallback: true,
+  claudeCompat: true,
+  maxAgentDepth: 1,
+  mcpServers: {},
+  trustedProjectMcp: [],
+  disabledPlugins: [],
+  recentProjects: [],
+  lastProject: null,
+  onboarded: false,
+};
+
+function readJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+class Store {
+  constructor(dir, safeStorage) {
+    this.dir = dir;
+    this.safe = safeStorage && safeStorage.isEncryptionAvailable() ? safeStorage : null;
+    this.sessionsDir = path.join(dir, 'sessions');
+    fs.mkdirSync(this.sessionsDir, { recursive: true });
+    this.settingsFile = path.join(dir, 'settings.json');
+    this.secretsFile = path.join(dir, 'secrets.json');
+    this.indexFile = path.join(this.sessionsDir, 'index.json');
+    this.settings = this.loadSettings();
+  }
+
+  loadSettings() {
+    const s = readJson(this.settingsFile, {});
+    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) } };
+  }
+
+  getSettings() {
+    return this.settings;
+  }
+
+  setSettings(patch) {
+    const next = { ...this.settings, ...patch };
+    if (patch.voice) next.voice = { ...this.settings.voice, ...patch.voice };
+    if (patch.providers) {
+      next.providers = { ...this.settings.providers };
+      for (const [k, v] of Object.entries(patch.providers)) next.providers[k] = { ...(this.settings.providers[k] || {}), ...v };
+    }
+    this.settings = next;
+    writeJsonAtomic(this.settingsFile, next);
+    return next;
+  }
+
+  // ---- API keys ----
+  secrets() {
+    return readJson(this.secretsFile, {});
+  }
+
+  setKey(provider, key) {
+    const all = this.secrets();
+    if (!key) delete all[provider];
+    else if (this.safe) all[provider] = { enc: this.safe.encryptString(key).toString('base64') };
+    else all[provider] = { b64: Buffer.from(key, 'utf8').toString('base64') };
+    writeJsonAtomic(this.secretsFile, all);
+  }
+
+  getKey(provider) {
+    const env = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', openrouter: 'OPENROUTER_API_KEY', gemini: 'GEMINI_API_KEY', groq: 'GROQ_API_KEY', deepseek: 'DEEPSEEK_API_KEY', mistral: 'MISTRAL_API_KEY', xai: 'XAI_API_KEY', together: 'TOGETHER_API_KEY' }[provider];
+    const rec = this.secrets()[provider];
+    if (rec) {
+      try {
+        if (rec.enc && this.safe) return this.safe.decryptString(Buffer.from(rec.enc, 'base64'));
+        if (rec.b64) return Buffer.from(rec.b64, 'base64').toString('utf8');
+      } catch {
+        return '';
+      }
+    }
+    return (env && process.env[env]) || '';
+  }
+
+  keyStatus() {
+    const all = this.secrets();
+    const out = {};
+    for (const k of Object.keys(all)) {
+      const key = this.getKey(k);
+      out[k] = key ? `${key.slice(0, 6)}…${key.slice(-4)}` : '';
+    }
+    return out;
+  }
+
+  get encrypted() {
+    return !!this.safe;
+  }
+
+  // ---- sessions ----
+  index() {
+    return readJson(this.indexFile, []);
+  }
+
+  listSessions() {
+    return this.index().sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  newSession(fields) {
+    const now = Date.now();
+    return { id: crypto.randomUUID(), title: 'New session', createdAt: now, updatedAt: now, messages: [], todos: [], usage: { input: 0, output: 0 }, contextTokens: 0, ...fields };
+  }
+
+  loadSession(id) {
+    if (!/^[\w-]+$/.test(id || '')) return null;
+    return readJson(path.join(this.sessionsDir, `${id}.json`), null);
+  }
+
+  saveSession(s) {
+    s.updatedAt = Date.now();
+    writeJsonAtomic(path.join(this.sessionsDir, `${s.id}.json`), s);
+    const idx = this.index().filter((x) => x.id !== s.id);
+    idx.push({ id: s.id, title: s.title, projectDir: s.projectDir, provider: s.provider, model: s.model, effort: s.effort, createdAt: s.createdAt, updatedAt: s.updatedAt });
+    writeJsonAtomic(this.indexFile, idx);
+  }
+
+  renameSession(id, title) {
+    const s = this.loadSession(id);
+    if (!s) return;
+    s.title = title;
+    this.saveSession(s);
+  }
+
+  deleteSession(id) {
+    if (!/^[\w-]+$/.test(id || '')) return;
+    try {
+      fs.unlinkSync(path.join(this.sessionsDir, `${id}.json`));
+    } catch {
+      /* already gone */
+    }
+    writeJsonAtomic(this.indexFile, this.index().filter((x) => x.id !== id));
+  }
+}
+
+module.exports = { Store, DEFAULT_SETTINGS };
