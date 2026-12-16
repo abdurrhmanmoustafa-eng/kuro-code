@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import {
-  PanelRightClose, Folder, GitBranch, Cpu, Gauge, ShieldCheck, ListTodo, Bot, SquareTerminal, Square, Compass, ArrowLeft, ArrowRight, RotateCw, Hand, Expand, Shrink, X, FileText, FilePlus, FileDiff, ChevronDown, ChevronRight, LoaderCircle, Sparkles,
+  Brain, Coins, Pencil, PanelRightClose, Folder, GitBranch, Cpu, Gauge, ShieldCheck, ListTodo, Bot, SquareTerminal, Square, Compass, ArrowLeft, ArrowRight, RotateCw, Hand, Expand, Shrink, X, FileText, FilePlus, FileDiff, ChevronDown, ChevronRight, LoaderCircle, Sparkles,
 } from '../icons.js';
 import { TodoLine } from './Chat.jsx';
 
@@ -13,6 +13,78 @@ const dur = (ms) => {
   const m = Math.floor(s / 60);
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 };
+const money = (n) => (n == null ? '-' : n < 0.01 && n > 0 ? '<$0.01' : `$${n.toFixed(2)}`);
+
+function CostRow({ view, onOpenUsage }) {
+  const [today, setToday] = useState(null);
+  useEffect(() => {
+    api.invoke('usage:summary').then((u) => setToday(u.today.cost)).catch(() => {});
+  }, [view.id, view.running]);
+  const t = view.todayCost != null ? view.todayCost : today;
+  return (
+    <button className="p-row link" onClick={onOpenUsage} title="Spending and limits">
+      <Coins size={14} /> <span>{money(view.sessionCost || 0)}</span> <span className="p-dim">this session</span>
+      <span className="grow" />
+      <span className="p-dim tabular">{money(t || 0)} today</span>
+      {view.unpricedModel && <span className="p-dim" title={`No price set for ${view.unpricedModel}. Set one in Settings → Usage.`}>*</span>}
+    </button>
+  );
+}
+
+function MemorySection({ projectDir, tick }) {
+  const [notes, setNotes] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const load = () => api.invoke('memory:get', projectDir).then((m) => setNotes(m.notes)).catch(() => {});
+  useEffect(() => {
+    load();
+  }, [projectDir, tick]);
+  const save = (text) => api.invoke('memory:set', projectDir, text).then((m) => setNotes(m.notes));
+  return (
+    <Section
+      id="memory"
+      title="Memory"
+      right={
+        <span className="p-dim tabular">
+          {notes.length || ''}
+          {editing == null && (
+            <button className="icon-btn sm" title="Edit memory" onClick={(e) => (e.stopPropagation(), setEditing(notes.map((n) => `- ${n}`).join('\n')))}>
+              <Pencil size={12} />
+            </button>
+          )}
+        </span>
+      }
+    >
+      {editing != null ? (
+        <>
+          <textarea className="mem-edit" value={editing} onChange={(e) => setEditing(e.target.value)} placeholder="- One note per line" autoFocus />
+          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <button className="btn small primary" onClick={() => save(editing).then(() => setEditing(null))}>
+              Save
+            </button>
+            <button className="btn small ghost" onClick={() => setEditing(null)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : notes.length ? (
+        <ul className="mem-list">
+          {notes.map((n, i) => (
+            <li key={i}>
+              <Brain size={12} style={{ marginTop: 3, flex: 'none' }} />
+              <span>{n}</span>
+              <button className="icon-btn sm" title="Forget this" onClick={() => save(notes.filter((_, j) => j !== i).join('\n'))}>
+                <X size={11} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="p-dim small">Notes K3 Labs keeps about this project, like how to build and test it and your preferences. Say "remember …" to add one.</div>
+      )}
+    </Section>
+  );
+}
+
 const EFFORT = { light: 'Light', medium: 'Medium', high: 'High', max: 'Max', ultracode: 'Ultracode' };
 const MODE = { ask: 'Ask before changes', acceptEdits: 'Accept edits', auto: 'Full auto', plan: 'Plan (read-only)' };
 
@@ -169,7 +241,7 @@ export function BrowserStatus({ state }) {
   return null;
 }
 
-export default function Panel({ view, open, onClose, projectDir, onPickFolder, providerName, model, effort, mode, contextWindow, browser, browserExpanded, onExpandBrowser, onCloseBrowser, browserHidden, onOpenFile }) {
+export default function Panel({ view, open, onClose, projectDir, onPickFolder, providerName, model, effort, mode, contextWindow, browser, browserExpanded, onExpandBrowser, onCloseBrowser, browserHidden, onOpenFile, onOpenUsage }) {
   const [shells, setShells] = useState([]);
   const [proj, setProj] = useState(null);
   const [, setTick] = useState(0);
@@ -233,7 +305,7 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
             </div>
           )}
           <div className="p-row" title={providerName}>
-            <Cpu size={14} /> <span className="ellip">{model || 'No model'}</span>
+            <Cpu size={14} /> <span className="ellip">{view.running && view.activeModel && view.activeModel !== model ? `${view.activeModel} (backup)` : model || 'No model'}</span>
             <span className="p-dim">{providerName}</span>
           </div>
           <div className="p-row">
@@ -256,7 +328,10 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
               This run: {k(view.totalInput)} in · {k(view.totalOutput)} out
             </div>
           )}
+          <CostRow view={view} onOpenUsage={onOpenUsage} />
         </Section>
+
+        <MemorySection projectDir={projectDir} tick={view.memoryTick} />
 
         <Section id="plan" title="Plan" right={todos.length ? <span className="p-dim tabular">{done}/{todos.length}</span> : null}>
           {todos.length ? (

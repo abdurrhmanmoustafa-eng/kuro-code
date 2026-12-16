@@ -88,6 +88,15 @@ function buildSystemPrompt(o) {
     for (const s of o.skills) lines.push(`- ${s.name}: ${s.description || '(no description)'}`);
   }
 
+  if (o.memory != null) {
+    lines.push(
+      '',
+      '# Project memory',
+      'Use the Memory tool to keep short notes that help in future sessions on this project: how to build, run and test it, conventions, gotchas you found, and preferences the user tells you. When the user says "remember ...", save it. Do not save temporary progress.',
+    );
+    if (o.memory.trim()) lines.push('Notes saved in earlier sessions (fix or remove any that turn out to be wrong):', '<memory>', o.memory, '</memory>');
+  }
+
   if (o.instructions && o.instructions.length) {
     lines.push('', '# Instructions from the user and project', 'Follow these instructions. They take precedence over the defaults above.');
     for (const ins of o.instructions) lines.push('', `<instructions source="${ins.file}" kind="${ins.label}">`, ins.text, '</instructions>');

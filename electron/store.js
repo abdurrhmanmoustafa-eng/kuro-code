@@ -26,6 +26,12 @@ const DEFAULT_SETTINGS = {
   recentProjects: [],
   lastProject: null,
   onboarded: false,
+  // Switch to this model when the main one keeps failing.
+  backup: { enabled: false, provider: '', model: '', afterRetries: 3, retryPrimaryMin: 10 },
+  // Spending: a daily limit in US dollars (0 = none) and per-model prices for models without a built-in price.
+  dailyLimit: 0,
+  stopAtLimit: true,
+  prices: {},
 };
 
 function readJson(file, fallback) {
@@ -34,6 +40,10 @@ function readJson(file, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function localDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function writeJsonAtomic(file, data) {
@@ -56,7 +66,7 @@ class Store {
 
   loadSettings() {
     const s = readJson(this.settingsFile, {});
-    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) } };
+    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) }, backup: { ...DEFAULT_SETTINGS.backup, ...(s.backup || {}) } };
   }
 
   getSettings() {
@@ -116,6 +126,32 @@ class Store {
     return !!this.safe;
   }
 
+  // ---- spending, per day (local date) ----
+  get usageFile() {
+    return path.join(this.dir, 'usage.json');
+  }
+
+  usageDays() {
+    return readJson(this.usageFile, {});
+  }
+
+  addUsage({ cost, input, output }) {
+    const day = localDay();
+    const all = this.usageDays();
+    const d = all[day] || { cost: 0, input: 0, output: 0, unpriced: 0 };
+    if (cost == null) d.unpriced += 1;
+    else d.cost += cost;
+    d.input += input || 0;
+    d.output += output || 0;
+    all[day] = d;
+    writeJsonAtomic(this.usageFile, all);
+    return d;
+  }
+
+  today() {
+    return this.usageDays()[localDay()] || { cost: 0, input: 0, output: 0, unpriced: 0 };
+  }
+
   // ---- sessions ----
   index() {
     return readJson(this.indexFile, []);
@@ -162,4 +198,4 @@ class Store {
   }
 }
 
-module.exports = { Store, DEFAULT_SETTINGS };
+module.exports = { Store, DEFAULT_SETTINGS, localDay };

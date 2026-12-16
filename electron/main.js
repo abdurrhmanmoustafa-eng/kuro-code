@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { Store } = require('./store');
+const { Store, localDay } = require('./store');
 const { PRESETS, resolveProvider, getAdapter, contextWindowFor } = require('./agent/providers');
 const { Agent, renderTranscript, isTransient } = require('./agent/agent');
 const { Extensions } = require('./agent/extensions');
@@ -15,6 +15,9 @@ const { killAllBackground, detectShell, listBackground, killBackground } = requi
 const { BrowserController } = require('./browser');
 const { EFFORTS, ORDER } = require('./agent/effort');
 const updater = require('./updater');
+const { Checkpoints } = require('./checkpoints');
+const { ProjectMemory } = require('./agent/memory');
+const pricing = require('./agent/pricing');
 
 if (process.env.K3_USER_DATA) app.setPath('userData', process.env.K3_USER_DATA);
 const SELFTEST = !!process.env.K3_SELFTEST;
@@ -39,6 +42,41 @@ let extensions;
 let mcp;
 let mcpProject = null;
 let browser = null;
+let checkpoints = null;
+let memory = null;
+let limitWarnedDay = null;
+
+// Adds one model call to the session's and today's spending, and enforces the daily limit.
+function trackCost(model, usage, sessionId, s) {
+  const settings = store.getSettings();
+  const cost = pricing.costOf(model, usage, settings.prices);
+  const day = store.addUsage({ cost, input: usage && usage.input, output: usage && usage.output });
+  if (s && cost != null) s.cost = (s.cost || 0) + cost;
+  if (sessionId) send('agent:event', { sessionId, type: 'cost', sessionCost: s ? s.cost || 0 : null, todayCost: day.cost, priced: cost != null, model });
+  const limit = Number(settings.dailyLimit) || 0;
+  if (!limit) return { over: false };
+  if (day.cost >= limit) return { over: true, limit, today: day.cost };
+  if (day.cost >= limit * 0.8 && limitWarnedDay !== localDay() && sessionId) {
+    limitWarnedDay = localDay();
+    send('agent:event', { sessionId, type: 'notice', level: 'warn', text: `You've used $${day.cost.toFixed(2)} of your $${limit.toFixed(2)} daily limit.` });
+  }
+  return { over: false };
+}
+
+function overLimit() {
+  const settings = store.getSettings();
+  const limit = Number(settings.dailyLimit) || 0;
+  return limit && settings.stopAtLimit !== false && store.today().cost >= limit ? limit : 0;
+}
+
+function backupTarget() {
+  const b = store.getSettings().backup || {};
+  if (!b.enabled || !b.provider || !b.model) return null;
+  const cfg = providerCfg(b.provider);
+  if (!cfg.noKey && !cfg.apiKey && !cfg.custom) return null;
+  if (cfg.custom && !cfg.baseURL) return null;
+  return { cfg, model: b.model };
+}
 const runs = new Map(); // sessionId -> { agent, ac, blocker, session }
 const pending = new Map(); // requestId -> { resolve, sessionId, kind }
 
@@ -156,7 +194,10 @@ function startRun(s, blocks) {
   if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error(`No API key set for ${cfg.name}. Add one in Settings → Providers.`);
   if (cfg.custom && !cfg.baseURL) throw new Error('The custom provider needs a base URL. Set it in Settings → Providers.');
   if (!s.model) throw new Error('Pick a model first.');
+  const limit = overLimit();
+  if (limit) throw new Error(`You've reached today's spending limit of $${limit.toFixed(2)}. Raise it in Settings → Usage to keep going.`);
   const ac = new AbortController();
+  const turnId = crypto.randomUUID();
   let saveTimer = null;
   const persist = () => {
     s.messages = agent.messages;
@@ -170,6 +211,14 @@ function startRun(s, blocks) {
     saveTimer = setTimeout(persist, 1500);
   };
   const emit = (e) => {
+    if (e.type === 'call_usage') {
+      const r = trackCost(e.model, e.usage, s.id, s);
+      if (r.over && store.getSettings().stopAtLimit !== false && !ac.signal.aborted) {
+        send('agent:event', { sessionId: s.id, type: 'notice', level: 'error', text: `Stopped: today's spending reached your $${r.limit.toFixed(2)} limit. Raise it in Settings → Usage to keep going.` });
+        ac.abort();
+      }
+      return;
+    }
     send('agent:event', { sessionId: s.id, ...e });
     if (e.type === 'assistant_end' || e.type === 'tool_end' || e.type === 'compact_end') schedulePersist();
   };
@@ -190,7 +239,7 @@ function startRun(s, blocks) {
     effort: s.effort,
     permissionMode: s.permissionMode,
     settings,
-    services: { extensions, mcp, normalizeImage, browser },
+    services: { extensions, mcp, normalizeImage, browser, memory, backupTarget, checkpoint: (file) => checkpoints.record(s.id, turnId, file) },
     hooks: { emit, requestApproval: (req) => ask('approval', req), askUser: (req) => ask('question', req) },
     messages: s.messages,
     archive: s.archive,
@@ -200,13 +249,13 @@ function startRun(s, blocks) {
   const blocker = powerSaveBlocker.start('prevent-app-suspension');
   const run = { agent, ac, blocker, session: s };
   runs.set(s.id, run);
-  send('agent:event', { sessionId: s.id, type: 'run_start', effort: s.effort, model: s.model, provider: s.provider });
+  send('agent:event', { sessionId: s.id, type: 'run_start', effort: s.effort, model: s.model, provider: s.provider, turnId });
   const started = Date.now();
   (async () => {
     let outcome;
     try {
       if (s.projectDir && s.projectDir !== mcpProject) await syncMcp(s.projectDir);
-      outcome = await agent.run(blocks, { signal: ac.signal });
+      outcome = await agent.run(blocks, { signal: ac.signal, turnId });
     } catch (e) {
       outcome = { stopReason: 'error', error: e.message };
       // A failure after retries is already on screen as the retry line, now marked failed.
@@ -361,6 +410,11 @@ function registerIpc() {
     const r = runs.get(id);
     if (r) r.ac.abort();
     store.deleteSession(id);
+    try {
+      checkpoints.deleteSession(id);
+    } catch {
+      /* nothing saved */
+    }
   });
   h('sessions:rename', (id, title) => {
     const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -383,6 +437,7 @@ function registerIpc() {
         if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error(`No API key set for ${cfg.name}. Add one in Settings → Providers.`);
         r.agent.cfg = cfg;
         r.agent.model = patch.model;
+        r.agent.onBackup = false;
         send('agent:event', { sessionId: id, type: 'model_changed', provider: cfg.id, model: patch.model });
       }
       Object.assign(r.session, pick(patch, ['permissionMode', 'provider', 'model', 'effort']));
@@ -468,6 +523,7 @@ function registerIpc() {
             }
           },
         });
+        trackCost(model, out.usage, req.sessionId || null, r ? r.session : null);
         text = out.content.filter((b) => b.type === 'text').map((b) => b.text).join('').replace(/<think>[\s\S]*?<\/think>/g, '').trim() || text;
         ev({ state: 'done', text });
         return text;
@@ -481,6 +537,60 @@ function registerIpc() {
       }
     }
   });
+
+  // ---- rewind
+  const userText = (m) =>
+    (m.content || [])
+      .filter((b) => b.type === 'text' && b.ui !== 'attachment')
+      .map((b) => b.text)
+      .join('\n\n');
+  h('session:rewindInfo', (sid, turnId) => {
+    const s = store.loadSession(sid);
+    if (!s) throw new Error('That session no longer exists.');
+    return { files: checkpoints.preview(sid, turnId), running: runs.has(sid) };
+  });
+  h('session:rewind', (sid, turnId) => {
+    if (runs.has(sid)) throw new Error('Stop the agent before rewinding.');
+    const s = store.loadSession(sid);
+    if (!s) throw new Error('That session no longer exists.');
+    let i = s.messages.findIndex((m) => m.turnId === turnId);
+    let text = '';
+    if (i >= 0) {
+      text = userText(s.messages[i]);
+      s.messages = s.messages.slice(0, i);
+    } else {
+      // The message was summarized away by a compaction: rebuild the conversation from the archive.
+      const a = (s.archive || []).findIndex((m) => m.turnId === turnId);
+      if (a < 0) throw new Error("Can't find that message any more.");
+      text = userText(s.archive[a]);
+      s.messages = s.archive.slice(0, a).map(({ archived, ...m }) => m);
+      s.archive = [];
+    }
+    // keep tool calls and results paired: drop a trailing assistant turn whose tools never got results
+    while (s.messages.length && s.messages[s.messages.length - 1].role === 'assistant' && (s.messages[s.messages.length - 1].content || []).some((b) => b.type === 'tool_use')) s.messages.pop();
+    const files = checkpoints.restore(sid, turnId);
+    s.contextTokens = Math.round(JSON.stringify(s.messages).length / 4);
+    store.saveSession(s);
+    return { files, text: text.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1') };
+  });
+
+  // ---- spending
+  h('usage:summary', () => {
+    const days = store.usageDays();
+    const today = localDay();
+    const month = today.slice(0, 7);
+    let monthCost = 0;
+    for (const [d, v] of Object.entries(days)) if (d.startsWith(month)) monthCost += v.cost || 0;
+    const list = Object.entries(days)
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+      .slice(0, 14)
+      .map(([day, v]) => ({ day, ...v }));
+    return { today: days[today] || { cost: 0, input: 0, output: 0, unpriced: 0 }, monthCost, days: list, builtin: pricing.builtinTable() };
+  });
+
+  // ---- project memory
+  h('memory:get', (cwd) => ({ notes: memory.notes(cwd || os.homedir()), text: memory.text(cwd || os.homedir()) }));
+  h('memory:set', (cwd, text) => ({ notes: memory.setText(cwd || os.homedir(), text) }));
 
   h('agent:stop', (sessionId) => {
     const r = runs.get(sessionId);
@@ -499,7 +609,7 @@ function registerIpc() {
     const s = store.loadSession(sessionId);
     if (!s || s.messages.length < 2) throw new Error('Nothing to compact yet.');
     const cfg = providerCfg(s.provider);
-    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp }, hooks: { emit: (e) => send('agent:event', { sessionId, ...e }) }, messages: s.messages, archive: s.archive, todos: s.todos });
+    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp }, hooks: { emit: (e) => (e.type === 'call_usage' ? trackCost(e.model, e.usage, sessionId, s) : send('agent:event', { sessionId, ...e })) }, messages: s.messages, archive: s.archive, todos: s.todos });
     const summary = await agent.compact(new AbortController().signal, { continuing: false });
     s.messages = agent.messages;
     s.archive = agent.archive;
@@ -707,6 +817,8 @@ app.whenReady().then(async () => {
   if (process.env.K3_UPDATE_PROBE && app.isPackaged) return updater.probe(app, process.env.K3_UPDATE_PROBE);
   app.setAppUserModelId('com.k3labs.app');
   store = new Store(app.getPath('userData'), safeStorage);
+  checkpoints = new Checkpoints(path.join(app.getPath('userData'), 'checkpoints'));
+  memory = new ProjectMemory(path.join(app.getPath('userData'), 'memory'));
   extensions = new Extensions({ home: process.env.K3_HOME || path.join(os.homedir(), '.k3labs'), builtinPluginsDir: path.join(RESOURCES, 'plugins'), getSettings: () => store.getSettings() });
   mcp = new McpManager({ onChange: () => send('mcp:changed', mcp.status()) });
   const media = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write', 'notifications', 'fullscreen']);

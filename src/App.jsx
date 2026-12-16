@@ -14,7 +14,8 @@ const HELP = `### K3 Labs quick guide
 - **Effort**: Light → Medium → High → Max, plus **Ultracode** for big tasks: it plans, builds and tests autonomously for hours until everything is verified.
 - **Permissions**: *Ask* (default) asks before edits and commands, *Accept edits*, *Full auto*, or *Plan* (read-only).
 - **Workspace panel** (Ctrl+J): plan, context, running subagents and commands, files changed, and a live **browser** you can watch and take control of.
-- **Sessions**: double-click a session (or the title at the top) to rename it.
+- **Sessions**: double-click a session (or the title at the top) to rename it. Hover a message you sent and click **Rewind** to undo the agent's file changes from there on.
+- **Memory and costs**: the panel shows project notes the agent keeps (say \"remember …\") and what you've spent; set a daily limit and a backup model in Settings.
 - **Attach** files, images, PDFs or folders with the paperclip, by pasting, or by dropping them on the window.
 - **Voice**: the mic dictates; **Voice** in the top bar starts a hands-free conversation.
 - **While it works**: type to steer it. A queued message has **Send now** and **Delete**. \`/btw <question>\` asks a quick side question and the agent keeps working.
@@ -450,6 +451,50 @@ export default function App() {
     },
     [bump, toast],
   );
+  // Rewind: put back the files changed from this message on, and go back to it in the conversation.
+  const onRewind = useCallback(
+    async (item) => {
+      const sid = activeRef.current;
+      if (!sid || !item.turnId) return;
+      let info;
+      try {
+        info = await api.invoke('session:rewindInfo', sid, item.turnId);
+      } catch (e) {
+        return toast(errMsg(e), true);
+      }
+      const name = (p) => p.split(/[\\/]/).pop();
+      const restore = info.files.filter((f) => f.action === 'restore').map((f) => name(f.path));
+      const remove = info.files.filter((f) => f.action === 'delete').map((f) => name(f.path));
+      const list = (a) => (a.length > 6 ? `${a.slice(0, 6).join(', ')} and ${a.length - 6} more` : a.join(', '));
+      setConfirm({
+        title: 'Rewind to this message?',
+        body: 'The conversation goes back to just before this message, and your message is put back in the box so you can edit and resend it.',
+        detail: [
+          restore.length ? `Files put back the way they were: ${list(restore)}.` : null,
+          remove.length ? `Files the agent created, which get deleted: ${list(remove)}.` : null,
+          !restore.length && !remove.length ? 'The agent did not change any files after this message.' : null,
+          'Changes made by commands it ran (installs, builds, git) are not undone.',
+        ].filter(Boolean),
+        confirmLabel: 'Rewind',
+        onConfirm: async () => {
+          setConfirm(null);
+          try {
+            const r = await api.invoke('session:rewind', sid, item.turnId);
+            const s = await api.invoke('sessions:load', sid);
+            views.current.set(sid, viewFromSession(s));
+            window.dispatchEvent(new CustomEvent('k3:insert', { detail: { text: r.text, replace: true } }));
+            const n = r.files.filter((f) => f.action === 'restore' || f.action === 'delete').length;
+            const failed = r.files.filter((f) => f.action === 'failed').length;
+            toast(failed ? `Rewound, but ${failed} file(s) could not be restored.` : n ? `Rewound. ${n} file${n === 1 ? '' : 's'} put back.` : 'Rewound.', !!failed);
+            bump();
+          } catch (e) {
+            toast(errMsg(e), true);
+          }
+        },
+      });
+    },
+    [bump, toast],
+  );
   const onDismiss = useCallback(
     (item) => {
       const v = views.current.get(activeRef.current) || views.current.get('draft');
@@ -578,7 +623,7 @@ export default function App() {
       >
         <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} voiceMode={voiceMode} onToggleVoice={toggleVoice} onSettings={() => setSettingsTab('providers')} />
         <div className="chat-wrap">
-          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss}>
+          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind}>
             {view.items.length === 0 && (
               <Welcome
                 projectDir={projectDir}
@@ -646,6 +691,7 @@ export default function App() {
         onCloseBrowser={closeBrowser}
         browserHidden={browserHidden}
         onOpenFile={(p) => api.invoke('shell:openPath', p)}
+        onOpenUsage={() => setSettingsTab('usage')}
       />
       {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}
       {settingsTab && (

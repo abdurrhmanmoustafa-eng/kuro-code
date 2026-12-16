@@ -8,6 +8,9 @@ const assert = require('assert');
 const zlib = require('zlib');
 const { startMockServer } = require('./mock-llm');
 const { Agent } = require('../electron/agent/agent');
+const { Checkpoints } = require('../electron/checkpoints');
+const { ProjectMemory } = require('../electron/agent/memory');
+const pricing = require('../electron/agent/pricing');
 const { Extensions } = require('../electron/agent/extensions');
 const { McpManager } = require('../electron/agent/mcp');
 const { fileToBlocks } = require('../electron/agent/attachments');
@@ -75,7 +78,7 @@ function tinyPng() {
       ? { id: 'mock', name: 'Mock OpenAI', api: 'openai', baseURL: `${mock.url}/v1`, apiKey: 'test-key', streamUsage: true, isDefaultBase: false, ...extra }
       : { id: 'anthropic', name: 'Mock Anthropic', api: 'anthropic', baseURL: mock.url, apiKey: 'test-key', isDefaultBase: false, ...extra };
 
-  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history }) {
+  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history, services: extra }) {
     const events = [];
     const approvals = [];
     const agent = new Agent({
@@ -85,7 +88,7 @@ function tinyPng() {
       effort,
       permissionMode,
       settings: { ...settings, ...(agentSettings || {}) },
-      services: { extensions, mcp },
+      services: { extensions, mcp, ...(extra || {}) },
       hooks: {
         emit: (e) => {
           events.push(e);
@@ -401,6 +404,89 @@ function tinyPng() {
     await agent.run([{ type: 'text', text: '#scenario:basic go' }], { signal: new AbortController().signal });
     const second = mock.requests.slice(before).filter((r) => r.method === 'POST')[1];
     assert.ok(JSON.stringify(second.body.messages).includes('please also add a README'));
+  });
+
+  await test('backup model: takes over when the main model keeps failing, then the main one is tried again', async () => {
+    Object.assign(mock.state, { failModel: 'busy-model', failedCalls: 0 });
+    try {
+      const settingsB = { retryBaseMs: 1, retryMaxMs: 2, backup: { enabled: true, provider: 'mock', model: 'good-model', afterRetries: 2, retryPrimaryMin: 10 } };
+      const { res, events, agent } = await run({ api: 'openai', prompt: '#scenario:basic make a file', model: 'busy-model', agentSettings: settingsB, services: { backupTarget: () => ({ cfg: cfgFor('openai'), model: 'good-model' }) } });
+      assert.match(res.text, /k3-ok/, 'the task finished on the backup');
+      assert.strictEqual(mock.state.failedCalls, 3, 'one try and two retries before switching');
+      const sw = events.find((e) => e.type === 'model_changed' && e.fallback);
+      assert.ok(sw && sw.model === 'good-model' && sw.from === 'busy-model');
+      const r = events.filter((e) => e.type === 'retry');
+      assert.strictEqual(r[r.length - 1].state, 'ok', 'the retry line clears when it switches');
+      assert.ok(events.filter((e) => e.type === 'call_usage').every((e) => e.model === 'good-model'));
+      // later: the main model is tried again, fails, and the backup takes over again
+      agent.backupSince = 0;
+      const ev2 = [];
+      agent.hooks.emit = (e) => ev2.push(e);
+      await agent.run([{ type: 'text', text: 'one more thing' }], { signal: new AbortController().signal });
+      assert.ok(ev2.some((e) => e.type === 'model_changed' && e.restored && e.model === 'busy-model'), 'went back to the main model');
+      assert.ok(ev2.some((e) => e.type === 'model_changed' && e.fallback), 'and fell back again');
+    } finally {
+      Object.assign(mock.state, { failModel: null });
+    }
+  });
+
+  await test('backup model: without one, retries continue as before', async () => {
+    Object.assign(mock.state, { failModel: 'busy-model', failedCalls: 0 });
+    try {
+      await assert.rejects(run({ api: 'openai', prompt: 'hi', model: 'busy-model', agentSettings: { retryBaseMs: 1, retryMaxMs: 2 } }), /busy/);
+      assert.strictEqual(mock.state.failedCalls, 11);
+    } finally {
+      Object.assign(mock.state, { failModel: null });
+    }
+  });
+
+  await test('rewind: files changed after a message go back the way they were', async () => {
+    const cwd = tmpdir('rewind');
+    const cps = new Checkpoints(tmpdir('cps'));
+    fs.writeFileSync(path.join(cwd, 'keep.txt'), 'original\n');
+    const turn = 'turn-1';
+    // the agent writes hello.txt (new) during turn-1; keep.txt is edited in a later turn
+    await run({ api: 'openai', prompt: '#scenario:basic make a file', cwd, services: { checkpoint: (f) => cps.record('s1', turn, f) } });
+    assert.strictEqual(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hi from K3 Labs\n');
+    cps.record('s1', 'turn-2', path.join(cwd, 'keep.txt'));
+    fs.writeFileSync(path.join(cwd, 'keep.txt'), 'changed\n');
+    const preview = cps.preview('s1', turn);
+    assert.deepStrictEqual(preview.map((f) => [path.basename(f.path), f.action]).sort(), [['hello.txt', 'delete'], ['keep.txt', 'restore']]);
+    const done = cps.restore('s1', turn);
+    assert.ok(done.every((f) => f.action !== 'failed'));
+    assert.ok(!fs.existsSync(path.join(cwd, 'hello.txt')), 'a file the agent created is removed');
+    assert.strictEqual(fs.readFileSync(path.join(cwd, 'keep.txt'), 'utf8'), 'original\n', 'an edited file is put back');
+    assert.deepStrictEqual(cps.order('s1'), [], 'checkpoints after the rewind point are dropped');
+  });
+
+  await test('rewind: the message that started a run carries its turn id', async () => {
+    const agent = new Agent({ cwd: tmpdir('tid'), cfg: cfgFor('openai'), model: 'mock', settings, services: { extensions, mcp }, hooks: { emit: () => {} } });
+    await agent.run([{ type: 'text', text: 'hello' }], { signal: new AbortController().signal, turnId: 'abc-123' });
+    assert.strictEqual(agent.messages[0].turnId, 'abc-123');
+  });
+
+  await test('costs: priced from token counts; unknown models stay unpriced unless given a price', async () => {
+    assert.strictEqual(pricing.costOf('claude-opus-5-5', { input: 1e6, output: 1e6 }), 24);
+    assert.strictEqual(Math.round(pricing.costOf('claude-sonnet-5-5', { input: 1e6, output: 0, cacheRead: 1e6 }) * 100) / 100, 0.2, 'cached input is cheaper');
+    assert.strictEqual(pricing.costOf('my-custom-model', { input: 1e6, output: 1e6 }), null);
+    assert.strictEqual(pricing.costOf('my-custom-model', { input: 1e6, output: 1e6 }, { 'my-custom-model': { input: 1, output: 3 } }), 4);
+    const { events } = await run({ api: 'anthropic', prompt: '#scenario:basic make a file' });
+    const calls = events.filter((e) => e.type === 'call_usage');
+    assert.ok(calls.length >= 4 && calls.every((e) => e.usage && e.usage.input > 0), 'every model call reports its usage');
+  });
+
+  await test('memory: the agent saves a note and sees it in later sessions', async () => {
+    const cwd = tmpdir('mem');
+    const memory = new ProjectMemory(tmpdir('memstore'));
+    const first = await run({ api: 'openai', prompt: '#scenario:memory remember to run npm run check', cwd, services: { memory } });
+    assert.deepStrictEqual(memory.notes(cwd), ['Run the tests with npm run check']);
+    assert.ok(first.events.some((e) => e.type === 'memory'));
+    const second = await run({ api: 'openai', prompt: '#scenario:memory again', cwd, services: { memory } });
+    assert.match(second.res.text, /Memory in my instructions: yes/);
+    assert.deepStrictEqual(memory.notes(cwd), ['Run the tests with npm run check'], 'no duplicate note');
+    memory.setText(cwd, '- one\n- two\n\n');
+    assert.deepStrictEqual(memory.notes(cwd), ['one', 'two']);
+    assert.deepStrictEqual(memory.notes(tmpdir('other')), [], 'each project has its own memory');
   });
 
   const queueAgent = (events) =>

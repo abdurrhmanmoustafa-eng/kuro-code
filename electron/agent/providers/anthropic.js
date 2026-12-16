@@ -28,7 +28,7 @@ const ID_RE = /[^a-zA-Z0-9_-]/g;
 const safeId = (id) => String(id || 'tool').replace(ID_RE, '_');
 
 function makeClient(cfg) {
-  const opts = { apiKey: cfg.apiKey || 'missing-key', maxRetries: 2, timeout: 15 * 60 * 1000 };
+  const opts = { apiKey: cfg.apiKey || 'missing-key', maxRetries: 0, timeout: 15 * 60 * 1000 }; // the agent's own visible retries handle failures
   // Always pass the base URL explicitly so a stray ANTHROPIC_BASE_URL in the environment is not picked up.
   opts.baseURL = (cfg.baseURL || 'https://api.anthropic.com').replace(/\/v1\/?$/, '');
   return new Anthropic(opts);

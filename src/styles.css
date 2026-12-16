@@ -119,6 +119,22 @@ code, pre, kbd, .mono { font-family: var(--mono); }
 .msg-user .queued-note { font-size: 11.5px; color: var(--muted); margin-top: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; white-space: normal; }
 .msg-user.queued:hover, .msg-user.queued:focus-within { opacity: 1; }
 .q-actions { display: inline-flex; gap: 4px; }
+.user-wrap { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.user-wrap .msg-user { max-width: 100%; align-self: auto; }
+.user-actions { opacity: 0; transition: opacity 0.12s; }
+.user-wrap:hover .user-actions, .user-actions:focus-within { opacity: 1; }
+.q-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.q-btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+.q-btn:disabled { opacity: 0.45; cursor: default; }
+.mem-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mem-list li { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; line-height: 1.45; }
+.mem-list li span { flex: 1; }
+.mem-list li .icon-btn { opacity: 0; }
+.mem-list li:hover .icon-btn { opacity: 1; }
+.mem-edit { width: 100%; min-height: 140px; resize: vertical; font: 12.5px/1.5 var(--mono, monospace); background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.usage-table th, .usage-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.usage-table td.num, .usage-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .q-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-3); color: var(--text); font-size: 11.5px; cursor: pointer; }
 .q-btn:hover { background: var(--surface); }
 .btw-card { border: 1px dashed var(--border); border-radius: 12px; padding: 10px 14px; font-size: 13.5px; }

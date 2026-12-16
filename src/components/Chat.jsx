@@ -3,7 +3,7 @@ import { diffLines } from 'diff';
 import {
   FileText, FileDiff, FilePlus, ListTree, Search, SquareTerminal, Globe, ListTodo, Bot, Sparkles, MessageCircleQuestion,
   Flag, Plug, Compass, ChevronRight, ChevronDown, ShieldAlert, TriangleAlert, Info, Archive, CircleDot, Circle, CircleCheck, FileSearch, Square, Check,
-  Send, Trash, X, MessageCircle,
+  Send, Trash, X, MessageCircle, Undo2,
 } from '../icons.js';
 import Markdown from './Markdown.jsx';
 import DiffView from './DiffView.jsx';
@@ -279,6 +279,18 @@ function QueuedActions({ item }) {
   );
 }
 
+function RewindButton({ item }) {
+  const { onRewind, running } = React.useContext(ChatActions);
+  if (!onRewind) return null;
+  return (
+    <div className="user-actions">
+      <button className="q-btn ghost" disabled={running} title={running ? 'Stop the agent to rewind' : 'Undo the file changes from here on and go back to this message'} onClick={() => onRewind(item)}>
+        <Undo2 size={12} /> Rewind
+      </button>
+    </div>
+  );
+}
+
 function BtwCard({ item }) {
   const { onDismiss } = React.useContext(ChatActions);
   return (
@@ -313,6 +325,7 @@ function Item({ item, depth, onRespond }) {
       return <BtwCard item={item} />;
     case 'user':
       return (
+        <div className="user-wrap">
         <div className={`msg-user fade-in ${item.queued ? 'queued' : ''}`}>
           {item.attachments && item.attachments.length > 0 && (
             <div className="atts">
@@ -329,6 +342,8 @@ function Item({ item, depth, onRespond }) {
           )}
           {item.text}
           {item.queued && <QueuedActions item={item} />}
+        </div>
+          {item.turnId && !item.queued && <RewindButton item={item} />}
         </div>
       );
     case 'assistant':
@@ -501,7 +516,7 @@ function sliceStart(items, limit) {
   return 0;
 }
 
-export default function Chat({ view, tick, onRespond, onQueue, onDismiss, children }) {
+export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewind, children }) {
   const ref = useRef(null);
   const [limit, setLimit] = useState(250);
   const stick = useRef(true);
@@ -519,7 +534,8 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, childr
   };
   const start = view ? sliceStart(view.items, limit) : 0;
   const blocks = view ? buildBlocks(view.items.slice(start), !!view.running) : [];
-  const actions = useMemo(() => ({ onQueue, onDismiss }), [onQueue, onDismiss]);
+  const running = !!(view && view.running);
+  const actions = useMemo(() => ({ onQueue, onDismiss, onRewind, running }), [onQueue, onDismiss, onRewind, running]);
   return (
     <div className="chat" ref={ref} onScroll={onScroll}>
       {children}

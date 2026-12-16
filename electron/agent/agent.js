@@ -10,6 +10,7 @@ const fsTools = require('./tools/fs');
 const shellTools = require('./tools/shell');
 const webTools = require('./tools/web');
 const { Browser } = require('./tools/browser');
+const { MemoryTool } = require('./memory');
 const { validateInput, isInside, resolvePath, truncateMiddle } = require('./tools/util');
 
 const SAFE_COMMAND = /^\s*(ls|dir|pwd|echo|cat|type|head|tail|wc|which|where|whoami|date|git (status|diff|log|show|branch|remote -v|rev-parse)|node (-v|--version)|npm (-v|--version|ls)|python3? --version|tree)\b[^;&|><`$]*$/i;
@@ -98,6 +99,7 @@ class Agent {
     const tools = [fsTools.Read, fsTools.Write, fsTools.Edit, fsTools.LS, fsTools.Glob, fsTools.Grep, shellTools.Bash, shellTools.BashOutput, shellTools.KillShell, webTools.WebFetch, TodoWrite];
     if (this.depth < (this.settings.maxAgentDepth || 1)) tools.push(makeTaskTool(ext ? ext.agents(this.cwd) : []));
     if (this.services.browser && this.settings.browserTool !== false) tools.push(Browser);
+    if (this.services.memory && !this.isSubagent) tools.push(MemoryTool);
     if (skills.length) tools.push(SkillTool);
     if (!this.isSubagent && !this.autonomous) tools.push(AskUser);
     if (this.autonomous) tools.push(TaskComplete);
@@ -128,6 +130,7 @@ class Agent {
       agentDef: this.agentDef,
       skills: this.skills,
       instructions: this.isSubagent ? [] : loadProjectInstructions(this.cwd, ext && ext.home),
+      memory: this.services.memory && !this.isSubagent ? this.services.memory.text(this.cwd) : null,
     });
   }
 
@@ -183,6 +186,13 @@ class Agent {
       }
       if (decision.decision === 'always') this.session.allowed.add(tool.name);
     }
+    if (tool.kind === 'edit' && this.services.checkpoint && tu.input && tu.input.file_path) {
+      try {
+        this.services.checkpoint(resolvePath(this.cwd, tu.input.file_path));
+      } catch {
+        /* a failed snapshot never blocks the edit */
+      }
+    }
     try {
       const r = await tool.run(tu.input, ctx);
       return done(r || { content: '(no output)' });
@@ -233,8 +243,42 @@ class Agent {
     return this.autonomous ? 100 : 10;
   }
 
+  // Backup model: after a few failed retries on the main model, switch to the backup the user
+  // picked in Settings, and try the main model again after a while.
+  backupTarget() {
+    const b = this.settings.backup;
+    if (!b || !b.enabled || !b.model || !this.services.backupTarget) return null;
+    try {
+      return this.services.backupTarget();
+    } catch {
+      return null;
+    }
+  }
+
+  switchToBackup(reason) {
+    const bk = this.backupTarget();
+    if (!bk || this.onBackup || (bk.cfg.id === this.cfg.id && bk.model === this.model)) return false;
+    this.primary = { cfg: this.cfg, model: this.model };
+    this.onBackup = true;
+    this.backupSince = Date.now();
+    this.cfg = bk.cfg;
+    this.model = bk.model;
+    this.emit({ type: 'model_changed', provider: bk.cfg.id, model: bk.model, fallback: true, from: this.primary.model, reason });
+    return true;
+  }
+
+  maybeReturnToPrimary() {
+    if (!this.onBackup || !this.primary) return;
+    const wait = ((this.settings.backup && this.settings.backup.retryPrimaryMin) || 10) * 60000;
+    if (Date.now() - this.backupSince < wait) return;
+    this.cfg = this.primary.cfg;
+    this.model = this.primary.model;
+    this.onBackup = false;
+    this.emit({ type: 'model_changed', provider: this.cfg.id, model: this.model, restored: true });
+  }
+
   async callModel(signal, { messages, system, tools, effort, quiet } = {}) {
-    const adapter = getAdapter(this.cfg.api);
+    if (!messages) this.maybeReturnToPrimary();
     // Temporary provider failures (dropped streams, overloads, 5xx) are retried with a growing pause.
     // The UI shows one live status line for the whole streak: it counts down, ticks the retry number,
     // disappears when a retry works, and stays as an error only if every retry fails.
@@ -244,6 +288,7 @@ class Agent {
     let retried = 0;
     let shrinks = 0;
     for (let attempt = 1; ; attempt++) {
+      const adapter = getAdapter(this.cfg.api);
       if (!messages) this.fitRequest(this.requestLimit());
       // Each attempt gets its own abort switch so "Send now" can stop just this model call.
       const tc = new AbortController();
@@ -263,6 +308,7 @@ class Agent {
           onEvent: quiet ? () => {} : (e) => this.emit(e),
         });
         if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
+        this.emit({ type: 'call_usage', provider: this.cfg.id, model: this.model, usage: r.usage });
         return r;
       } catch (err) {
         if (signal && signal.aborted) {
@@ -305,6 +351,14 @@ class Agent {
             err.retryReported = true;
           }
           throw err;
+        }
+        const after = Math.max(1, (this.settings.backup && this.settings.backup.afterRetries) || 3);
+        if (attempt > after && this.switchToBackup(err.message)) {
+          if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
+          if (!quiet) this.emit({ type: 'turn_reset' });
+          retried = 0;
+          attempt = 0;
+          continue;
         }
         const delay = Math.min(this.settings.retryMaxMs || 30000, baseDelay * 2 ** (attempt - 1));
         retried = attempt;
@@ -409,12 +463,12 @@ class Agent {
   }
 
   // ---------------------------------------------------------------- loop
-  async run(userBlocks, { signal } = {}) {
+  async run(userBlocks, { signal, turnId } = {}) {
     this.running = true;
     this.completed = null;
     this.signal = signal;
     this.buildTools();
-    if (userBlocks && userBlocks.length) this.messages.push({ role: 'user', content: userBlocks });
+    if (userBlocks && userBlocks.length) this.messages.push(turnId ? { role: 'user', content: userBlocks, turnId } : { role: 'user', content: userBlocks });
     const profile = this.profile;
     const maxTurns = this.isSubagent ? Math.min(profile.maxTurns, 150) : profile.maxTurns;
     const started = Date.now();

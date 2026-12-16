@@ -12,6 +12,9 @@ export function newView(id = null, fields = {}) {
     agents: { main: { items, current: null } },
     tools: {},
     retries: {},
+    sessionCost: 0,
+    todayCost: null,
+    memoryTick: 0,
     todos: [],
     running: false,
     startedAt: 0,
@@ -39,7 +42,18 @@ export function applyEvent(view, e) {
   const ag = agentOf(view, e.agentId);
   switch (e.type) {
     case 'model_changed':
-      view.items.push({ kind: 'notice', id: uid(), level: 'info', text: `Switched to ${e.model}. It takes over from the next step.` });
+      if (e.fallback) view.items.push({ kind: 'notice', id: uid(), level: 'warn', backup: true, text: `${e.from} kept failing, so K3 Labs switched to your backup model, ${e.model}. It tries ${e.from} again in a few minutes.` });
+      else if (e.restored) view.items.push({ kind: 'notice', id: uid(), level: 'info', text: `Trying your main model, ${e.model}, again.` });
+      else view.items.push({ kind: 'notice', id: uid(), level: 'info', text: `Switched to ${e.model}. It takes over from the next step.` });
+      view.activeModel = e.model;
+      break;
+    case 'cost':
+      if (e.sessionCost != null) view.sessionCost = e.sessionCost;
+      view.todayCost = e.todayCost;
+      if (!e.priced) view.unpricedModel = e.model;
+      break;
+    case 'memory':
+      view.memoryTick = (view.memoryTick || 0) + 1;
       break;
     case 'run_start':
       view.running = true;
@@ -47,7 +61,18 @@ export function applyEvent(view, e) {
       view.turn = 0;
       view.effort = e.effort;
       view.lastText = '';
+      view.activeModel = e.model;
       for (const it of view.items) if (it.kind === 'user' && it.queued) it.queued = false;
+      // the message that started this run gets the run's id, so it can be rewound to later
+      if (e.turnId) {
+        for (let i = view.items.length - 1; i >= 0; i--) {
+          const it = view.items[i];
+          if (it.kind === 'user') {
+            if (!it.turnId) it.turnId = e.turnId;
+            break;
+          }
+        }
+      }
       break;
     case 'assistant_start': {
       const item = { kind: 'assistant', id: uid(), agentId: e.agentId, text: '', thinking: '', streaming: true };
@@ -226,7 +251,7 @@ export function applyEvent(view, e) {
 
 // Rebuild display items from saved session messages.
 export function viewFromSession(s) {
-  const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0 });
+  const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0, sessionCost: s.cost || 0 });
   const tools = view.tools;
   for (const m of [...(s.archive || []), ...(s.messages || [])]) {
     const blocks = m.content || [];
@@ -246,7 +271,7 @@ export function viewFromSession(s) {
         continue;
       }
       const shown = texts.map((t) => t.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1')).filter((t) => !/^\[Ultracode\]|^Your last response was cut off/.test(t));
-      if (shown.length || atts.length) view.items.push({ kind: 'user', id: uid(), text: shown.join('\n\n'), attachments: attachmentsFromBlocks(atts) });
+      if (shown.length || atts.length) view.items.push({ kind: 'user', id: uid(), text: shown.join('\n\n'), attachments: attachmentsFromBlocks(atts), turnId: m.turnId });
     } else {
       const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
       const thinking = blocks.filter((b) => b.type === 'thinking').map((b) => b.thinking).join('\n');

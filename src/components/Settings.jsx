@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play } from '../icons.js';
+import { Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play } from '../icons.js';
 import { api, errMsg } from '../api.js';
 import Logo from './Logo.jsx';
 
 const TABS = [
   { id: 'providers', label: 'Providers & keys', icon: KeyRound },
   { id: 'general', label: 'General', icon: SlidersHorizontal },
+  { id: 'usage', label: 'Usage & limits', icon: Coins },
   { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'skills', label: 'Skills', icon: Sparkles },
   { id: 'plugins', label: 'Plugins', icon: Puzzle },
@@ -43,7 +44,8 @@ export default function Settings({ tab, setTab, onClose, settings, saveSettings,
             <X size={16} />
           </button>
           {tab === 'providers' && <Providers providers={providers} reload={reloadProviders} settings={settings} saveSettings={saveSettings} toast={toast} model={model} info={info} />}
-          {tab === 'general' && <General settings={settings} save={saveSettings} info={info} />}
+          {tab === 'general' && <General settings={settings} save={saveSettings} info={info} providers={providers} />}
+          {tab === 'usage' && <Usage settings={settings} save={saveSettings} providers={providers} />}
           {tab === 'voice' && <Voice settings={settings} save={saveSettings} providers={providers} />}
           {tab === 'skills' && <Skills projectDir={projectDir} toast={toast} info={info} />}
           {tab === 'plugins' && <Plugins toast={toast} info={info} />}
@@ -229,7 +231,7 @@ function ProviderCard({ p, reload, settings, saveSettings, toast, current }) {
 }
 
 // ------------------------------------------------------------------ general
-function General({ settings, save, info }) {
+function General({ settings, save, info, providers }) {
   const num = (k) => (e) => save({ [k]: Number(e.target.value) || 0 });
   return (
     <>
@@ -281,9 +283,187 @@ function General({ settings, save, info }) {
           </select>
         </div>
       </div>
+      <BackupModel settings={settings} save={save} providers={providers || []} />
       <ToggleRow label="Anthropic web search" help="Lets Claude models search the web (server-side tool, billed per search by Anthropic)." on={settings.webSearch} onChange={(v) => save({ webSearch: v })} />
       <ToggleRow label="Refusal fallback for Claude" help="If a newer Claude model declines a request, the API retries it on a fallback model automatically." on={settings.refusalFallback} onChange={(v) => save({ refusalFallback: v })} />
       <ToggleRow label="Load Claude Code skills, commands, agents and plugins" help="Also read ~/.claude and <project>/.claude folders, so your existing Claude Code setup works in K3 Labs." on={settings.claudeCompat} onChange={(v) => save({ claudeCompat: v })} />
+    </>
+  );
+}
+
+function BackupModel({ settings, save, providers }) {
+  const b = settings.backup || {};
+  const set = (patch) => save({ backup: { ...b, ...patch } });
+  const p = providers.find((x) => x.id === b.provider);
+  return (
+    <div className="card">
+      <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+        <div style={{ flex: 1 }}>
+          <div className="card-title">Backup model</div>
+          <div className="card-sub">When your model keeps failing (busy, overloaded or down), K3 Labs switches to this one and carries on, then tries your main model again later.</div>
+        </div>
+        <Toggle on={!!b.enabled} onChange={(v) => set({ enabled: v })} />
+      </div>
+      {b.enabled && (
+        <>
+          <div className="row2" style={{ marginTop: 12 }}>
+            <div className="field">
+              <label>Provider</label>
+              <select className="select" value={b.provider || ''} onChange={(e) => set({ provider: e.target.value, model: '' })}>
+                <option value="">Choose…</option>
+                {providers.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                    {!x.hasKey && !x.noKey && !x.custom ? ' (no key)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label>Model</label>
+              <input className="input" list="backup-models" value={b.model || ''} placeholder="Model id" onChange={(e) => set({ model: e.target.value.trim() })} />
+              <datalist id="backup-models">{(p ? p.models : []).map((m) => <option key={m} value={m} />)}</datalist>
+            </div>
+          </div>
+          <div className="row2">
+            <div className="field">
+              <label>Switch after this many failed retries</label>
+              <input className="input" type="number" min="1" max="50" value={b.afterRetries || 3} onChange={(e) => set({ afterRetries: Math.max(1, Number(e.target.value) || 3) })} />
+            </div>
+            <div className="field">
+              <label>Try the main model again after (minutes)</label>
+              <input className="input" type="number" min="1" max="240" value={b.retryPrimaryMin || 10} onChange={(e) => set({ retryPrimaryMin: Math.max(1, Number(e.target.value) || 10) })} />
+            </div>
+          </div>
+          {p && !p.hasKey && !p.noKey && !p.custom && <span className="help">Add an API key for {p.name} in Providers & keys, or the backup can't be used.</span>}
+        </>
+      )}
+    </div>
+  );
+}
+
+const money = (n) => (n < 0.01 && n > 0 ? '<$0.01' : `$${(n || 0).toFixed(2)}`);
+
+function Usage({ settings, save, providers }) {
+  const [u, setU] = useState(null);
+  const [row, setRow] = useState({ model: '', input: '', output: '' });
+  useEffect(() => {
+    api.invoke('usage:summary').then(setU).catch(() => {});
+  }, []);
+  const prices = settings.prices || {};
+  const known = [...new Set(providers.flatMap((p) => p.models || []))].filter((m) => !/claude/i.test(m));
+  const addPrice = () => {
+    if (!row.model.trim()) return;
+    save({ prices: { ...prices, [row.model.trim()]: { input: Number(row.input) || 0, output: Number(row.output) || 0 } } });
+    setRow({ model: '', input: '', output: '' });
+  };
+  const removePrice = (m) => {
+    const next = { ...prices };
+    delete next[m];
+    save({ prices: next });
+  };
+  return (
+    <>
+      <h2>Usage & limits</h2>
+      <p className="desc">What K3 Labs has spent on model calls, worked out from token counts and the prices below. Your provider's bill is the final word.</p>
+      <div className="row2">
+        <div className="card">
+          <div className="card-sub">Today</div>
+          <div className="card-title" style={{ fontSize: 22 }}>{u ? money(u.today.cost) : '…'}</div>
+          {u && u.today.unpriced > 0 && <div className="card-sub">Plus {u.today.unpriced} call(s) to models without a price.</div>}
+        </div>
+        <div className="card">
+          <div className="card-sub">This month</div>
+          <div className="card-title" style={{ fontSize: 22 }}>{u ? money(u.monthCost) : '…'}</div>
+        </div>
+      </div>
+      <div className="row2">
+        <div className="field">
+          <label>Daily spending limit (US dollars)</label>
+          <input className="input" type="number" min="0" step="0.5" value={settings.dailyLimit || 0} onChange={(e) => save({ dailyLimit: Math.max(0, Number(e.target.value) || 0) })} />
+          <span className="help">0 means no limit. You get a warning at 80%.</span>
+        </div>
+      </div>
+      <ToggleRow label="Stop the agent at the limit" help="When today's spending reaches the limit, the running agent stops and new runs wait until tomorrow or until you raise the limit." on={settings.stopAtLimit !== false} onChange={(v) => save({ stopAtLimit: v })} />
+
+      <h3 style={{ marginTop: 22 }}>Last 14 days</h3>
+      {u && u.days.length ? (
+        <table className="usage-table">
+          <thead>
+            <tr>
+              <th>Day</th>
+              <th className="num">Tokens in</th>
+              <th className="num">Tokens out</th>
+              <th className="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {u.days.map((d) => (
+              <tr key={d.day}>
+                <td>{d.day}</td>
+                <td className="num">{(d.input || 0).toLocaleString()}</td>
+                <td className="num">{(d.output || 0).toLocaleString()}</td>
+                <td className="num">{money(d.cost)}{d.unpriced ? '*' : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="desc">Nothing yet.</p>
+      )}
+
+      <h3 style={{ marginTop: 22 }}>Prices</h3>
+      <p className="desc">Claude models use Anthropic's published prices. For any other model, including your custom endpoint, add its price per million tokens here, or its calls are counted without a cost.</p>
+      <table className="usage-table">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th className="num">Input $/1M</th>
+            <th className="num">Output $/1M</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {Object.entries(prices).map(([m, p]) => (
+            <tr key={m}>
+              <td>{m}</td>
+              <td className="num">{p.input}</td>
+              <td className="num">{p.output}</td>
+              <td className="num">
+                <button className="icon-btn sm" title="Remove" onClick={() => removePrice(m)}>
+                  <Trash2 size={13} />
+                </button>
+              </td>
+            </tr>
+          ))}
+          <tr>
+            <td>
+              <input className="input" list="price-models" placeholder="Model id" value={row.model} onChange={(e) => setRow({ ...row, model: e.target.value })} />
+              <datalist id="price-models">{known.map((m) => <option key={m} value={m} />)}</datalist>
+            </td>
+            <td className="num">
+              <input className="input" type="number" min="0" step="0.01" value={row.input} onChange={(e) => setRow({ ...row, input: e.target.value })} />
+            </td>
+            <td className="num">
+              <input className="input" type="number" min="0" step="0.01" value={row.output} onChange={(e) => setRow({ ...row, output: e.target.value })} />
+            </td>
+            <td className="num">
+              <button className="btn small" onClick={addPrice}>
+                Add
+              </button>
+            </td>
+          </tr>
+          {u &&
+            u.builtin.map((b) => (
+              <tr key={b.name} className="p-dim">
+                <td>{b.name}</td>
+                <td className="num">{b.input}</td>
+                <td className="num">{b.output}</td>
+                <td className="num">built in</td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
     </>
   );
 }

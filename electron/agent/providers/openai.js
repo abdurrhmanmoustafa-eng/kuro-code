@@ -15,7 +15,7 @@ function makeClient(cfg) {
     apiKey: cfg.apiKey || 'not-needed',
     baseURL: cfg.baseURL,
     defaultHeaders: cfg.headers || undefined,
-    maxRetries: 2,
+    maxRetries: 0, // the agent's own visible retries handle failures
     timeout: 15 * 60 * 1000,
   });
 }

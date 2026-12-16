@@ -44,6 +44,11 @@ const call = (name, input) => ({ id: `toolu_mock_${++idSeq}`, name, input });
 // Returns { thinking?, text?, tools?: [{id,name,input}] }
 function script(scenario, step, ctx) {
   switch (scenario) {
+    case 'memory':
+      return [
+        { text: 'Saving that.', tools: [call('Memory', { action: 'add', note: 'Run the tests with npm run check' })] },
+        { text: `Saved. Memory in my instructions: ${ctx.sys.includes('npm run check') ? 'yes' : 'no'}` },
+      ][step];
     case 'basic':
       return [
         { thinking: 'I will create the file first.', text: 'Creating the file.', tools: [call('Write', { file_path: 'hello.txt', content: 'Hello from K3 Labs\n' })] },
@@ -134,7 +139,7 @@ function plan(body, api) {
   const first = firstUserText(messages.filter((m) => m.role !== 'system'), api);
   const scenario = (/#scenario:(\w+)/.exec(first) || [])[1] || 'default';
   const step = messages.filter((m) => m.role === 'assistant').length;
-  const ctx = { host: body.__host, first, lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
+  const ctx = { sys, host: body.__host, first, lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
   return script(scenario, scenario === 'compact' && ctx.compacted ? 2 : step, ctx) || { text: 'Done (script exhausted).' };
 }
 
@@ -231,6 +236,10 @@ function startMockServer({ port = 0, usageInput = 1000 } = {}) {
         if (/messages$/.test(url)) res.end(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`);
         else res.end(`data: ${JSON.stringify({ error: { message, type: 'server_error' } })}\n\n`);
         return;
+      }
+      if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && state.failModel && body.model === state.failModel && !/You name chat sessions/.test(raw)) {
+        state.failedCalls = (state.failedCalls || 0) + 1;
+        return json(503, { error: { message: '503 The service is busy and the admission queue is full. Please retry shortly.', type: 'server_error' } });
       }
       // state.maxBody = N: model calls with a body over N bytes get a 413, like a gateway with a size cap.
       if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && state.maxBody && raw.length > state.maxBody) {

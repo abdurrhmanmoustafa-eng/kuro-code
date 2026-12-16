@@ -399,6 +399,48 @@ async function run({ win, store, app, browser }) {
       check('workspace panel hides and shows', true);
     });
 
+    await step('rewind', async () => {
+      await newSession();
+      const f = path.join(project, 'hello.txt');
+      try {
+        fs.unlinkSync(f);
+      } catch {
+        /* not there */
+      }
+      await send('#scenario:basic make a file');
+      await waitIdle(30000);
+      check('the agent created a file to rewind', fs.existsSync(f));
+      await waitFor(`!!document.querySelector('.user-actions .q-btn')`, 3000, 'the Rewind button');
+      await click('.user-actions .q-btn', 'Rewind');
+      await waitFor(`!!document.querySelector('.confirm')`, 3000, 'the rewind dialog');
+      const txt = await js(`document.querySelector('.confirm').innerText`);
+      await shot('25-rewind-dialog');
+      await click('.confirm .btn', 'Rewind');
+      await waitFor(`!document.querySelector('.confirm') && document.querySelectorAll('.msg-user').length === 0`, 5000, 'the conversation to go back');
+      const box = await js(`document.querySelector('.composer textarea').value`);
+      check('rewind explains the file changes, removes the created file and puts the message back', /hello\.txt/.test(txt) && /not undone/.test(txt) && !fs.existsSync(f) && /scenario:basic make a file/.test(box), `${txt.replace(/\s+/g, ' ').slice(0, 160)} | box=${box}`);
+      await type('');
+    });
+
+    await step('memory and cost', async () => {
+      await newSession();
+      await send('#scenario:memory remember how to run the tests');
+      await waitIdle(20000);
+      await waitFor(`/npm run check/.test((document.querySelector('.panel') || {}).innerText || '')`, 5000, 'the note in the Memory section');
+      check('the agent saves a project note and the panel shows it', true);
+      const costRow = await js(`[...document.querySelectorAll('.panel .p-row')].map((r) => r.innerText).find((t) => /today/.test(t)) || ''`);
+      check('the panel shows session and daily cost', /\$\d+\.\d\d/.test(costRow) && /today/.test(costRow), costRow.replace(/\s+/g, ' '));
+      await shot('26-memory-and-cost');
+      await js(`(() => { const r = [...document.querySelectorAll('.panel .p-row')].find((x) => /today/.test(x.innerText)); r.click(); return true; })()`);
+      await waitFor(`/Daily spending limit/.test((document.querySelector('.modal') || {}).innerText || '')`, 4000, 'the Usage settings');
+      await shot('27-usage-settings');
+      await click('.modal-nav button', 'General');
+      await waitFor(`/Backup model/.test(document.querySelector('.modal').innerText)`, 3000, 'the backup model setting');
+      check('Usage & limits and the backup model setting open', true);
+      await js(`(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return true; })()`);
+      await sleep(200);
+    });
+
     await step('rename and delete', async () => {
       await js(`window.__confirmCalled = false; window.confirm = () => { window.__confirmCalled = true; return true; }; true`);
       await js(`(() => { const it = [...document.querySelectorAll('.session-item')].find((e) => /Mock Session Title|make a file/.test(e.innerText)); it.querySelector('.s-act[title="Rename"]').click(); return true; })()`);
