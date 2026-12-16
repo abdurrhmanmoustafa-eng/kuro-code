@@ -103,6 +103,14 @@ function script(scenario, step, ctx) {
         { tools: [call('LS', {})] },
         { text: ctx.compacted ? 'COMPACTED-CONTINUE' : 'NOT-COMPACTED' },
       ][step];
+    case 'browse':
+      return [
+        { text: 'Opening the test page.', tools: [call('Browser', { action: 'navigate', url: `http://${ctx.host}/page` })] },
+        { tools: [call('Browser', { action: 'type', ref: 1, text: 'hello k3' })] },
+        { tools: [call('Browser', { action: 'click', ref: 2 })] },
+        { tools: [call('Browser', { action: 'ask_user', message: 'Please sign in to the test site, then hand the browser back.' })] },
+        { text: `Browser check: ${/CLICKED:hello k3/.test(ctx.lastResult) ? 'BROWSE-OK' : 'BROWSE-MISSING'} ${/handed the browser back/.test(ctx.lastResult) ? 'HANDBACK-OK' : 'HANDBACK-MISSING'}` },
+      ][step];
     default:
       return [{ text: `Hello! I am a mock model. You said: ${ctx.first.slice(0, 80)}` }][step] || { text: 'Done.' };
   }
@@ -115,10 +123,18 @@ function plan(body, api) {
     const tag = (/#scenario:(\w+)/.exec(JSON.stringify(messages)) || [])[0] || '';
     return { text: `SUMMARY-MARKER: the user asked for things (${tag}); work is in progress.` };
   }
+  if (/answer a quick side question/.test(sys)) {
+    const t = JSON.stringify(messages);
+    return { text: `BTW-ANSWER: ${(/Side question: ([^"\\]*)/.exec(t) || [])[1] || ''}${/conversation-so-far/.test(t) ? ' (with context)' : ''}` };
+  }
+  if (/You name chat sessions/.test(sys)) {
+    const t = JSON.stringify(messages);
+    return { text: /showcase/.test(t) ? 'Greeting Module Build' : /browse/.test(t) ? 'Browser Form Check' : 'Mock Session Title' };
+  }
   const first = firstUserText(messages.filter((m) => m.role !== 'system'), api);
   const scenario = (/#scenario:(\w+)/.exec(first) || [])[1] || 'default';
   const step = messages.filter((m) => m.role === 'assistant').length;
-  const ctx = { first, lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
+  const ctx = { host: body.__host, first, lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
   return script(scenario, scenario === 'compact' && ctx.compacted ? 2 : step, ctx) || { text: 'Done (script exhausted).' };
 }
 
@@ -189,23 +205,41 @@ function startMockServer({ port = 0, usageInput = 1000 } = {}) {
         body = {};
       }
       requests.push({ method: req.method, url, headers: req.headers, body, rawLength: raw.length });
+      if (body && typeof body === 'object') Object.defineProperty(body, '__host', { value: req.headers.host, enumerable: false });
       const json = (code, obj) => {
         res.writeHead(code, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(obj));
       };
+      if (req.method === 'GET' && url === '/page') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        return res.end('<!doctype html><title>K3 test page</title><body style="font:16px sans-serif;padding:24px"><h1>Test form</h1><input id="name" placeholder="Your name"> <button onclick="document.getElementById(\'out\').textContent=\'CLICKED:\'+document.getElementById(\'name\').value">Press me</button><p id="out"></p></body>');
+      }
+      if (req.method === 'POST' && url === '/__control') {
+        Object.assign(state, body);
+        return json(200, { ok: true });
+      }
       if (req.method === 'GET' && /\/models$/.test(url)) {
         if (req.headers['anthropic-version']) return json(200, { data: [{ id: 'claude-mock-1', type: 'model', display_name: 'Mock', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: 'claude-mock-1', last_id: 'claude-mock-1' });
         return json(200, { object: 'list', data: [{ id: 'mock-model-a', object: 'model' }, { id: 'mock-model-b', object: 'model' }] });
       }
       // state.failNext = N: the next N model calls start streaming, then break off with an error
       // event and no status code, the way some providers report a temporary outage.
-      if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && state.failNext > 0) {
+      if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && state.failNext > 0 && !/You name chat sessions/.test(raw)) {
         state.failNext--;
         const message = 'The stream was interrupted by a temporary service issue. Please retry your request.';
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         if (/messages$/.test(url)) res.end(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message } })}\n\n`);
         else res.end(`data: ${JSON.stringify({ error: { message, type: 'server_error' } })}\n\n`);
         return;
+      }
+      // state.maxBody = N: model calls with a body over N bytes get a 413, like a gateway with a size cap.
+      if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && state.maxBody && raw.length > state.maxBody) {
+        state.rejected = (state.rejected || 0) + 1;
+        return json(413, { error: { message: '413 Request payload exceeds the maximum allowed size. Reduce message size or attached media and try again.', type: 'invalid_request_error' } });
+      }
+      if (req.method === 'POST' && /\/(chat\/completions|v1\/messages)$/.test(url) && /#scenario:slow/.test(raw) && !/user sent this while you were working|You name chat sessions|quick side question/.test(raw)) {
+        state.slowCalls = (state.slowCalls || 0) + 1;
+        return setTimeout(() => (/messages$/.test(url) ? writeAnthropic : writeOpenAI)(res, { text: 'SLOW-DONE' }, body.model, state.usageInput), state.slowMs || 4000);
       }
       if (req.method === 'POST' && /\/chat\/completions$/.test(url)) {
         if (req.headers.authorization === 'Bearer bad-key') return json(401, { error: { message: 'Incorrect API key provided', type: 'invalid_request_error' } });

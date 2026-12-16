@@ -75,7 +75,7 @@ function tinyPng() {
       ? { id: 'mock', name: 'Mock OpenAI', api: 'openai', baseURL: `${mock.url}/v1`, apiKey: 'test-key', streamUsage: true, isDefaultBase: false, ...extra }
       : { id: 'anthropic', name: 'Mock Anthropic', api: 'anthropic', baseURL: mock.url, apiKey: 'test-key', isDefaultBase: false, ...extra };
 
-  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg }) {
+  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history }) {
     const events = [];
     const approvals = [];
     const agent = new Agent({
@@ -87,7 +87,10 @@ function tinyPng() {
       settings: { ...settings, ...(agentSettings || {}) },
       services: { extensions, mcp },
       hooks: {
-        emit: (e) => events.push(e),
+        emit: (e) => {
+          events.push(e);
+          if (onEvent) onEvent(e);
+        },
         requestApproval: async (req) => {
           approvals.push(req);
           return { decision: approve };
@@ -95,6 +98,7 @@ function tinyPng() {
         askUser: async () => 'yes',
       },
     });
+    if (history) agent.messages = history;
     const ac = new AbortController();
     const res = await agent.run(blocks || [{ type: 'text', text: prompt }], { signal: ac.signal });
     return { res, events, agent, approvals };
@@ -246,25 +250,99 @@ function tinyPng() {
     assert.ok(events.some((e) => e.type === 'compact_end' && /SUMMARY-MARKER/.test(e.summary)));
     assert.strictEqual(res.text, 'COMPACTED-CONTINUE');
     assert.ok(agent.messages.length < 6);
+    assert.ok(agent.archive.length >= 3, 'the work before compaction is kept for the chat');
+    assert.ok(agent.archive.every((m) => m.archived));
   });
 
   for (const api of ['openai', 'anthropic']) {
-    await test(`${api}: a dropped stream is retried quietly until it works`, async () => {
+    await test(`${api}: a dropped stream is retried with one live status that clears on success`, async () => {
       mock.state.failNext = 3;
       const { res, events } = await run({ api, prompt: '#scenario:basic make a file', agentSettings: { retryBaseMs: 1 } });
       assert.match(res.text, /k3-ok/);
-      const retries = events.filter((e) => e.type === 'notice' && /retry \d+ of 10/.test(e.text));
-      assert.strictEqual(retries.length, 3, JSON.stringify(retries));
-      assert.match(retries[0].text, /temporary service issue/);
+      assert.ok(!events.some((e) => e.type === 'notice' && /retry/i.test(e.text)), 'no separate notice per retry');
+      const r = events.filter((e) => e.type === 'retry');
+      const waits = r.filter((e) => e.state === 'waiting');
+      assert.deepStrictEqual(waits.map((e) => e.attempt), [1, 2, 3]);
+      assert.ok(waits.every((e) => e.max === 10 && e.until > 0 && /temporary service issue/.test(e.error)));
+      assert.strictEqual(new Set(r.map((e) => e.id)).size, 1, 'the whole streak shares one id');
+      assert.strictEqual(r[r.length - 1].state, 'ok', 'cleared once a retry worked');
     });
-    await test(`${api}: after 10 retries the error reaches the user`, async () => {
+    await test(`${api}: after 10 retries the error stays on screen`, async () => {
       mock.state.failNext = 11;
       const before = mock.requests.filter((r) => r.method === 'POST').length;
-      await assert.rejects(run({ api, prompt: 'hi', agentSettings: { retryBaseMs: 1 } }), /temporary service issue/);
+      const events = [];
+      let err;
+      try {
+        await run({ api, prompt: 'hi', agentSettings: { retryBaseMs: 1 }, onEvent: (e) => events.push(e) });
+      } catch (e) {
+        err = e;
+      }
+      assert.match(String(err && err.message), /temporary service issue/);
+      assert.ok(err.retryReported, 'main skips a second error line');
       assert.strictEqual(mock.requests.filter((r) => r.method === 'POST').length - before, 11, 'one try plus 10 retries');
+      const last = events.filter((e) => e.type === 'retry').pop();
+      assert.strictEqual(last.state, 'failed');
+      assert.strictEqual(last.attempt, 10);
       mock.state.failNext = 0;
     });
   }
+
+  await test('ultracode: retries 100 times before giving up', async () => {
+    mock.state.failNext = 101;
+    const before = mock.requests.filter((r) => r.method === 'POST').length;
+    const events = [];
+    await assert.rejects(run({ api: 'openai', prompt: 'hi', effort: 'ultracode', agentSettings: { retryBaseMs: 1, retryMaxMs: 2 }, onEvent: (e) => events.push(e) }), /temporary service issue/);
+    assert.strictEqual(mock.requests.filter((r) => r.method === 'POST').length - before, 101, 'one try plus 100 retries');
+    assert.ok(events.filter((e) => e.type === 'retry' && e.state === 'waiting').every((e) => e.max === 100));
+    mock.state.failNext = 0;
+  });
+
+  // A long session: ten big shell outputs and an old screenshot, about 900 KB in all.
+  const bigHistory = () => {
+    const h = [{ role: 'user', content: [{ type: 'text', text: 'start' }] }];
+    for (let i = 0; i < 10; i++) {
+      h.push({ role: 'assistant', content: [{ type: 'tool_use', id: `call_${i}`, name: 'Bash', input: { command: `build ${i}` } }] });
+      const content = i === 0 ? [{ type: 'text', text: 'shot' }, { type: 'image', mediaType: 'image/jpeg', data: 'A'.repeat(200000) }] : `output ${i}\n` + 'x'.repeat(70000);
+      h.push({ role: 'user', content: [{ type: 'tool_result', toolUseId: `call_${i}`, content }] });
+      h.push({ role: 'assistant', content: [{ type: 'text', text: `step ${i} done` }] });
+    }
+    return h;
+  };
+
+  for (const api of ['openai', 'anthropic']) {
+    await test(`${api}: a 413 "payload too large" trims old output and goes through`, async () => {
+      Object.assign(mock.state, { maxBody: 250000, rejected: 0 });
+      try {
+        const before = mock.requests.length;
+        const { res, events, agent } = await run({ api, prompt: 'hi', history: bigHistory(), cfg: cfgFor(api, { id: `tiny-${api}` }) });
+        assert.strictEqual(res.stopReason, 'end');
+        assert.ok(mock.state.rejected >= 1, 'the first send was rejected');
+        const notice = events.find((e) => e.type === 'notice' && /too large/.test(e.text));
+        assert.ok(notice, 'the user is told what happened');
+        const sent = mock.requests.slice(before).filter((r) => r.method === 'POST');
+        assert.ok(sent[sent.length - 1].rawLength <= 250000, 'the request that went through fits');
+        assert.ok(!JSON.stringify(agent.messages).includes('A'.repeat(1000)), 'the old screenshot was dropped');
+        assert.ok(agent.messages.some((m) => JSON.stringify(m.content).includes('output 9')), 'tool results are shortened, not deleted');
+        // next turn: the learned limit is used up front, so no new 413
+        const r0 = mock.state.rejected;
+        agent.messages.push({ role: 'user', content: [{ type: 'tool_result', toolUseId: 'x', content: 'y'.repeat(100000) }] });
+        await agent.run([{ type: 'text', text: 'again' }], { signal: new AbortController().signal });
+        assert.strictEqual(mock.state.rejected, r0, 'no second 413');
+      } finally {
+        Object.assign(mock.state, { maxBody: 0 });
+      }
+    });
+  }
+
+  await test('a message too big on its own gives a clear error and does not loop', async () => {
+    Object.assign(mock.state, { maxBody: 20000, rejected: 0 });
+    try {
+      await assert.rejects(run({ api: 'openai', prompt: 'z'.repeat(60000), cfg: cfgFor('openai', { id: 'tiny-alone' }) }), /too large for this provider after trimming/);
+      assert.ok(mock.state.rejected <= 5, `gave up after ${mock.state.rejected} tries`);
+    } finally {
+      Object.assign(mock.state, { maxBody: 0 });
+    }
+  });
 
   await test('errors: a bad API key gives a clear message', async () => {
     await assert.rejects(run({ api: 'openai', prompt: 'hi', cfg: cfgFor('openai', { apiKey: 'bad-key' }) }), /rejected the API key/);
@@ -323,6 +401,53 @@ function tinyPng() {
     await agent.run([{ type: 'text', text: '#scenario:basic go' }], { signal: new AbortController().signal });
     const second = mock.requests.slice(before).filter((r) => r.method === 'POST')[1];
     assert.ok(JSON.stringify(second.body.messages).includes('please also add a README'));
+  });
+
+  const queueAgent = (events) =>
+    new Agent({
+      cwd: tmpdir('queue'),
+      cfg: cfgFor('openai'),
+      model: 'mock',
+      effort: 'high',
+      permissionMode: 'auto',
+      settings,
+      services: { extensions, mcp },
+      hooks: { emit: (e) => events.push(e), requestApproval: async () => ({ decision: 'allow' }), askUser: async () => '' },
+    });
+
+  await test('queue: "Send now" interrupts the model and hands the message over at once', async () => {
+    const events = [];
+    const agent = queueAgent(events);
+    mock.state.slowMs = 4000;
+    const before = mock.requests.length;
+    const t0 = Date.now();
+    const p = agent.run([{ type: 'text', text: '#scenario:slow think for a long time' }], { signal: new AbortController().signal });
+    await new Promise((r) => setTimeout(r, 300));
+    agent.inject('stop and do this instead', 'q-now');
+    assert.strictEqual(agent.sendNow('q-now'), 'now');
+    const res = await p;
+    assert.ok(Date.now() - t0 < 3000, 'did not wait for the slow reply');
+    const posts = mock.requests.slice(before).filter((r) => r.method === 'POST');
+    const last = JSON.stringify(posts[posts.length - 1].body.messages);
+    assert.ok(last.includes('stop and do this instead'), 'the next call carries the message');
+    assert.ok(!agent.messages.some((m) => m.role === 'assistant' && JSON.stringify(m.content).includes('SLOW-DONE')), 'the cut-off reply is dropped');
+    assert.ok(events.some((e) => e.type === 'injected' && e.ids.includes('q-now')));
+    assert.strictEqual(res.stopReason, 'end');
+  });
+
+  await test('queue: a queued message can be deleted before it is read', async () => {
+    const events = [];
+    const agent = queueAgent(events);
+    mock.state.slowMs = 600;
+    const before = mock.requests.length;
+    const p = agent.run([{ type: 'text', text: '#scenario:slow go' }], { signal: new AbortController().signal });
+    await new Promise((r) => setTimeout(r, 100));
+    agent.inject('never mind this', 'q-del');
+    assert.strictEqual(agent.removeInjection('q-del'), true);
+    assert.strictEqual(agent.removeInjection('q-del'), false);
+    assert.strictEqual(agent.sendNow('q-del'), 'gone');
+    await p;
+    assert.ok(!JSON.stringify(mock.requests.slice(before).map((r) => r.body)).includes('never mind this'));
   });
 
   await mcp.closeAll();

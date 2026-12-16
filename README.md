@@ -30,10 +30,10 @@ K3 Labs updates itself. A few seconds after it starts, and every 4 hours after t
 
 ## Features
 
-- **Agent tools**: Read, Write, Edit, LS, Glob, Grep, Bash (Git Bash or PowerShell), background shells, WebFetch, a todo list and Anthropic web search.
+- **Agent tools**: Read, Write, Edit, LS, Glob, Grep, Bash (Git Bash or PowerShell), background shells, WebFetch, a real Browser, a todo list and Anthropic web search.
 - **Model picker**: lists every provider and its models. You can type any model id or fetch the provider's live model list.
 - **Effort levels**: Light, Medium, High and Max. On Claude this maps to adaptive thinking and `effort`, and on OpenAI-style models to `reasoning_effort`.
-- **Ultracode**: an autonomous mode for heavy tasks. It plans with a todo list and keeps working until every todo is done and it calls `TaskComplete`. It retries transient errors, compacts context automatically and keeps the PC awake. The time limit is set in Settings and defaults to 8 hours.
+- **Ultracode**: an autonomous mode for heavy tasks. It plans with a todo list and keeps working until every todo is done and it calls `TaskComplete`. It retries temporary provider errors up to 100 times (10 at other effort levels), compacts context automatically and keeps the PC awake. The time limit is set in Settings and defaults to 8 hours.
 - **Subagents**: the `Task` tool runs helper agents in parallel, each with its own context. Built-in types are general-purpose, explore and plan. You can add your own in `~/.k3labs/agents`.
 - **Voice**: the mic button dictates. **Voice** in the top bar starts a hands-free loop: it listens, sends the message when you pause, then reads the answer aloud. Speech-to-text uses any OpenAI-compatible `/audio/transcriptions` endpoint. Replies are read with Windows voices or a cloud TTS voice.
 - **Attachments**: files, images, PDFs and folders. Add them with the paperclip, by pasting or by dragging them onto the window.
@@ -44,7 +44,14 @@ K3 Labs updates itself. A few seconds after it starts, and every 4 hours after t
   - Full auto
   - Plan (read-only)
 - **Steering**: type while the agent works and your message reaches it on its next step.
-- **Sessions**: saved automatically and resumable from the sidebar.
+- **Sessions**: saved automatically and resumable from the sidebar. The first message is summarized into a short title. Double-click a session, or click the title at the top, to rename it.
+- **Workspace panel** (Ctrl+J to show or hide): the environment, context use, the agent's plan, running subagents and commands (background commands can be stopped there), and the files the agent created or changed.
+- **Live browser**: when the agent uses its Browser tool, the page appears in the workspace panel, or bigger over the chat. **Take control** pauses the agent's browser steps so you can click, type or sign in yourself, then **Hand back**. The agent can also ask you to take over, for example to log in. Browser sign-ins are kept between sessions.
+- **Retries**: a temporary provider error shows as one line that counts down to the next try and disappears once a retry works. It stays only if every retry fails.
+- **Messages while it works**: type while the agent runs and your message is queued for its next step. The queued message has **Send now**, which stops the reply being written and hands your message over at once (if a tool is running, as soon as it finishes), and **Delete**, which takes it back before the agent reads it.
+- **/btw**: `/btw <question>` asks a quick side question. It is answered from the conversation so far, without tools, while the agent keeps working, and the agent never sees it.
+- **History**: a finished turn folds its steps and any warnings along the way into one "Worked" line. Work from before a compaction stays visible in the chat.
+- **Request size**: each request re-sends the conversation, including old tool output. Requests are kept under 8 MB by dropping old images and shortening old tool output, oldest first. If a provider answers "413 payload too large", K3 Labs learns that provider's smaller limit, trims (or compacts) the history to fit and sends the request again on its own.
 
 ## Defaults worth knowing
 

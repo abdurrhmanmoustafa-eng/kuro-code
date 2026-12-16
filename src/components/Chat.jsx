@@ -2,16 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { diffLines } from 'diff';
 import {
   FileText, FileDiff, FilePlus, ListTree, Search, SquareTerminal, Globe, ListTodo, Bot, Sparkles, MessageCircleQuestion,
-  Flag, Plug, ChevronRight, ChevronDown, ShieldAlert, TriangleAlert, Info, Archive, CircleDot, Circle, CircleCheck, FileSearch, Square, Check,
+  Flag, Plug, Compass, ChevronRight, ChevronDown, ShieldAlert, TriangleAlert, Info, Archive, CircleDot, Circle, CircleCheck, FileSearch, Square, Check,
+  Send, Trash, X, MessageCircle,
 } from '../icons.js';
 import Markdown from './Markdown.jsx';
 import DiffView from './DiffView.jsx';
 
 const TOOL_ICONS = {
   Read: FileText, Write: FilePlus, Edit: FileDiff, LS: ListTree, Glob: FileSearch, Grep: Search, Bash: SquareTerminal, BashOutput: SquareTerminal, KillShell: Square,
-  WebFetch: Globe, TodoWrite: ListTodo, Task: Bot, Skill: Sparkles, AskUser: MessageCircleQuestion, TaskComplete: Flag,
+  WebFetch: Globe, Browser: Compass, TodoWrite: ListTodo, Task: Bot, Skill: Sparkles, AskUser: MessageCircleQuestion, TaskComplete: Flag,
 };
-const TOOL_LABELS = { Read: 'Read', Write: 'Write', Edit: 'Edit', LS: 'List', Glob: 'Find', Grep: 'Search', Bash: 'Run', BashOutput: 'Output', KillShell: 'Stop shell', WebFetch: 'Fetch', TodoWrite: 'Update plan', Task: 'Subagent', Skill: 'Skill', AskUser: 'Question', TaskComplete: 'Complete' };
+const TOOL_LABELS = { Read: 'Read', Write: 'Write', Edit: 'Edit', LS: 'List', Glob: 'Find', Grep: 'Search', Bash: 'Run', BashOutput: 'Output', KillShell: 'Stop shell', WebFetch: 'Fetch', Browser: 'Browser', TodoWrite: 'Update plan', Task: 'Subagent', Skill: 'Skill', AskUser: 'Question', TaskComplete: 'Complete' };
 
 function toolIcon(name) {
   if (name.startsWith('mcp__')) return Plug;
@@ -255,8 +256,61 @@ function AskCard({ item, onRespond }) {
   );
 }
 
+// Actions for queued messages and /btw cards, passed down without threading props through every card.
+const ChatActions = React.createContext({});
+
+function QueuedActions({ item }) {
+  const { onQueue } = React.useContext(ChatActions);
+  if (!onQueue) return null;
+  return (
+    <div className="queued-note">
+      <span>{item.sendingNow ? 'Sending now…' : 'Queued. K3 Labs reads it at its next step.'}</span>
+      <span className="q-actions">
+        {!item.sendingNow && (
+          <button className="q-btn" title="Send it to the agent right away" onClick={() => onQueue(item, 'now')}>
+            <Send size={12} /> Send now
+          </button>
+        )}
+        <button className="q-btn" title="Delete this message before it is sent" onClick={() => onQueue(item, 'remove')}>
+          <Trash size={12} /> Delete
+        </button>
+      </span>
+    </div>
+  );
+}
+
+function BtwCard({ item }) {
+  const { onDismiss } = React.useContext(ChatActions);
+  return (
+    <div className="btw-card fade-in">
+      <div className="btw-head">
+        <MessageCircle size={13} /> <span className="btw-label">btw</span> <span className="btw-q">{item.question}</span>
+        {onDismiss && (
+          <button className="icon-btn sm" title="Dismiss" onClick={() => onDismiss(item)}>
+            <X size={13} />
+          </button>
+        )}
+      </div>
+      {item.state === 'error' ? (
+        <div className="notice error">
+          <TriangleAlert size={14} /> <span>{item.error}</span>
+        </div>
+      ) : item.text ? (
+        <Markdown text={item.text} />
+      ) : (
+        <div className="prep">
+          <span className="shimmer">{item.note || 'Thinking'}</span>
+        </div>
+      )}
+      <div className="btw-foot">Side answer. The agent keeps working and doesn't see this.</div>
+    </div>
+  );
+}
+
 function Item({ item, depth, onRespond }) {
   switch (item.kind) {
+    case 'btw':
+      return <BtwCard item={item} />;
     case 'user':
       return (
         <div className={`msg-user fade-in ${item.queued ? 'queued' : ''}`}>
@@ -274,7 +328,7 @@ function Item({ item, depth, onRespond }) {
             </div>
           )}
           {item.text}
-          {item.queued && <div className="queued-note">Queued. K3 Labs reads it at its next step.</div>}
+          {item.queued && <QueuedActions item={item} />}
         </div>
       );
     case 'assistant':
@@ -285,6 +339,8 @@ function Item({ item, depth, onRespond }) {
       return <ApprovalCard item={item} onRespond={onRespond} />;
     case 'ask':
       return <AskCard item={item} onRespond={onRespond} />;
+    case 'retry':
+      return <RetryNotice item={item} />;
     case 'notice': {
       const Icon = item.level === 'error' || item.level === 'warn' ? TriangleAlert : Info;
       return (
@@ -318,6 +374,41 @@ function Item({ item, depth, onRespond }) {
   }
 }
 
+// The provider had a temporary failure. Counts down to the next try, and turns into an error only
+// when every retry has failed.
+function RetryNotice({ item }) {
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    if (item.state !== 'waiting') return undefined;
+    const t = setInterval(() => setNow((n) => n + 1), 250);
+    return () => clearInterval(t);
+  }, [item.state, item.until]);
+  const left = Math.max(0, Math.ceil(((item.until || 0) - Date.now()) / 1000));
+  if (item.state === 'failed') {
+    return (
+      <div className="notice error retry-line">
+        <TriangleAlert size={14} />
+        <span>
+          {item.error}
+          <span className="retry-meta"> · gave up after {item.attempt} {item.attempt === 1 ? 'retry' : 'retries'}</span>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="notice warn retry-line">
+      <TriangleAlert size={14} />
+      <span>
+        {item.error}
+        <span className="retry-meta">
+          {' '}
+          · {item.state === 'retrying' || left === 0 ? 'retrying now' : `retrying in ${left}s`} (retry {item.attempt} of {item.max})
+        </span>
+      </span>
+    </div>
+  );
+}
+
 // A finished turn folds its steps (tool calls, in-between notes, answered approvals) behind one
 // line; the final answer and anything that needs attention stay visible. The live turn is not folded.
 function buildBlocks(items, running) {
@@ -339,14 +430,32 @@ function buildBlocks(items, running) {
         break;
       }
     }
-    const foldable = (it) => it.kind === 'tool' || it.kind === 'assistant' || ((it.kind === 'approval' || it.kind === 'ask') && it.resolved);
-    const steps = new Set(turn.filter((it, i) => (finalIdx < 0 || i < finalIdx) && foldable(it)));
+    // Warnings from along the way (retries that later worked, notes) fold in with the steps;
+    // errors and failed retries stay visible.
+    const foldable = (it) =>
+      it.kind === 'tool' ||
+      it.kind === 'assistant' ||
+      ((it.kind === 'approval' || it.kind === 'ask') && it.resolved) ||
+      (it.kind === 'notice' && it.level !== 'error') ||
+      (it.kind === 'retry' && it.state !== 'failed');
+    // No final answer after the last step (the run stopped or failed): still show the last thing it said.
+    let keep = -1;
+    if (finalIdx < 0) {
+      for (let i = turn.length - 1; i >= 0; i--) {
+        if (turn[i].kind === 'assistant' && turn[i].text && turn[i].text.trim()) {
+          keep = i;
+          break;
+        }
+      }
+    }
+    const steps = new Set(turn.filter((it, i) => (finalIdx < 0 || i < finalIdx) && i !== keep && foldable(it)));
     const tools = [...steps].filter((it) => it.kind === 'tool').length;
     if (!tools) {
       for (const it of turn) out.push({ item: it });
       return;
     }
-    out.push({ work: [...steps], tools, ms: lead && lead.workedMs, key: `w-${[...steps][0].id}` });
+    const warns = [...steps].filter((it) => it.kind === 'notice' || it.kind === 'retry').length;
+    out.push({ work: [...steps], tools, warns, ms: lead && lead.workedMs, key: `w-${[...steps][0].id}` });
     for (const it of turn) if (!steps.has(it)) out.push({ item: it });
   };
   for (const it of items) {
@@ -355,6 +464,8 @@ function buildBlocks(items, running) {
       out.push({ item: it });
       lead = it;
       turn = [];
+    } else if (it.kind === 'btw') {
+      out.push({ item: it });
     } else turn.push(it);
   }
   flush(running);
@@ -367,7 +478,7 @@ function Work({ block, onRespond }) {
   return (
     <div className={`work ${open ? 'open' : ''}`}>
       <button className="work-toggle" onClick={() => setOpen(!open)}>
-        {label} <span className="dim">· {block.tools} {block.tools === 1 ? 'step' : 'steps'}</span> {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {label} <span className="dim">· {block.tools} {block.tools === 1 ? 'step' : 'steps'}{block.warns ? ` · ${block.warns} ${block.warns === 1 ? 'warning' : 'warnings'}` : ''}</span> {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </button>
       {open && (
         <div className="work-body">
@@ -380,7 +491,17 @@ function Work({ block, onRespond }) {
   );
 }
 
-export default function Chat({ view, tick, onRespond, children }) {
+function sliceStart(items, limit) {
+  let n = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const k = items[i].kind;
+    if (k !== 'notice' && k !== 'retry') n++;
+    if (n > limit) return i + 1;
+  }
+  return 0;
+}
+
+export default function Chat({ view, tick, onRespond, onQueue, onDismiss, children }) {
   const ref = useRef(null);
   const [limit, setLimit] = useState(250);
   const stick = useRef(true);
@@ -396,18 +517,22 @@ export default function Chat({ view, tick, onRespond, children }) {
     const el = ref.current;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   };
-  const blocks = view ? buildBlocks(view.items.slice(-limit), !!view.running) : [];
+  const start = view ? sliceStart(view.items, limit) : 0;
+  const blocks = view ? buildBlocks(view.items.slice(start), !!view.running) : [];
+  const actions = useMemo(() => ({ onQueue, onDismiss }), [onQueue, onDismiss]);
   return (
     <div className="chat" ref={ref} onScroll={onScroll}>
       {children}
       {view && (
         <div className="chat-inner">
-          {view.items.length > limit && (
+          {start > 0 && (
             <button className="btn small ghost" style={{ alignSelf: 'center' }} onClick={() => setLimit(limit + 250)}>
-              Show {Math.min(250, view.items.length - limit)} earlier items
+              Show earlier items
             </button>
           )}
-          {blocks.map((b) => (b.work ? <Work key={b.key} block={b} onRespond={onRespond} /> : <Item key={b.item.id} item={b.item} onRespond={onRespond} />))}
+          <ChatActions.Provider value={actions}>
+            {blocks.map((b) => (b.work ? <Work key={b.key} block={b} onRespond={onRespond} /> : <Item key={b.item.id} item={b.item} onRespond={onRespond} />))}
+          </ChatActions.Provider>
           {view.compacting && (
             <div className="notice">
               <div className="spinner" /> Summarizing earlier messages to free up context…

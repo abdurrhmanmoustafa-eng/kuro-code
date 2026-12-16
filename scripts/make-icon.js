@@ -37,6 +37,29 @@ async function render(win, svg, w, h) {
   })`);
 }
 
+// ICO container holding PNG images (supported since Windows Vista).
+function buildIco(sizes, pngs) {
+  const head = Buffer.alloc(6);
+  head.writeUInt16LE(0, 0);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(sizes.length, 4);
+  const dir = Buffer.alloc(16 * sizes.length);
+  let offset = 6 + dir.length;
+  sizes.forEach((s, i) => {
+    const o = i * 16;
+    dir.writeUInt8(s >= 256 ? 0 : s, o);
+    dir.writeUInt8(s >= 256 ? 0 : s, o + 1);
+    dir.writeUInt8(0, o + 2);
+    dir.writeUInt8(0, o + 3);
+    dir.writeUInt16LE(1, o + 4);
+    dir.writeUInt16LE(32, o + 6);
+    dir.writeUInt32LE(pngs[i].length, o + 8);
+    dir.writeUInt32LE(offset, o + 12);
+    offset += pngs[i].length;
+  });
+  return Buffer.concat([head, dir, ...pngs]);
+}
+
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ width: 200, height: 200, show: false });
   await win.loadURL('data:text/html,<html><body></body></html>');
@@ -60,6 +83,14 @@ app.whenReady().then(async () => {
     const out = path.join(__dirname, '..', 'resources', 'icon.png');
     fs.writeFileSync(out, Buffer.from(b64, 'base64'));
     console.log(`wrote ${out}`);
+    // A real multi-size .ico, each size drawn crisply, so Windows never falls back to a blurry
+    // or default icon in the taskbar, Start menu, title bar and installer.
+    const sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+    const pngs = [];
+    for (const s of sizes) pngs.push(Buffer.from(await render(win, tile(s), s, s), 'base64'));
+    const ico = path.join(__dirname, '..', 'resources', 'icon.ico');
+    fs.writeFileSync(ico, buildIco(sizes, pngs));
+    console.log(`wrote ${ico}`);
   }
   app.quit();
 });

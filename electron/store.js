@@ -143,10 +143,11 @@ class Store {
     writeJsonAtomic(this.indexFile, idx);
   }
 
-  renameSession(id, title) {
+  renameSession(id, title, source) {
     const s = this.loadSession(id);
     if (!s) return;
     s.title = title;
+    if (source) s.titleSource = source;
     this.saveSession(s);
   }
 

@@ -1,9 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, AudioLines, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ListTodo, ChevronDown, ChevronUp, Puzzle, Search, SquarePen,
+  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, TriangleAlert, AudioLines, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ChevronDown, Puzzle, Search, SquarePen,
 } from '../icons.js';
 import Logo, { Wordmark } from './Logo.jsx';
-import { TodoLine } from './Chat.jsx';
 
 const base = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : 'No folder');
 
@@ -15,8 +14,9 @@ function when(ts) {
   return `${Math.floor(d / 86400000)}d`;
 }
 
-export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onSettings, onPlugins, onCollapse, collapsed, update, onInstallUpdate }) {
+export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onSettings, onPlugins, onCollapse, collapsed, update, onInstallUpdate }) {
   const [q, setQ] = useState('');
+  const [editing, setEditing] = useState(null);
   const groups = useMemo(() => {
     const ql = q.trim().toLowerCase();
     const m = new Map();
@@ -52,24 +52,46 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
             <div className="session-group" title={dir}>
               {base(dir)}
             </div>
-            {list.map((s) => (
-              <div key={s.id} className={`session-item ${s.id === activeId ? 'active' : ''}`} onClick={() => onSelect(s.id)} role="button" tabIndex={0}>
-                <span className="s-title" title={s.title}>
-                  {s.title}
-                </span>
-                {runningIds.has(s.id) ? <span className={`running-dot ${ultraIds.has(s.id) ? 'ultra' : ''}`} title="Working" /> : <span className="s-meta">{when(s.updatedAt)}</span>}
-                <button
-                  className="s-del"
-                  title="Delete session"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(s);
-                  }}
-                >
-                  <Trash size={14} />
-                </button>
-              </div>
-            ))}
+            {list.map((s) =>
+              editing === s.id ? (
+                <div key={s.id} className="session-item active editing">
+                  <RenameInput
+                    value={s.title}
+                    onDone={(t) => {
+                      setEditing(null);
+                      if (t != null && t !== s.title) onRename(s, t);
+                    }}
+                  />
+                </div>
+              ) : (
+                <div key={s.id} className={`session-item ${s.id === activeId ? 'active' : ''}`} onClick={() => onSelect(s.id)} onDoubleClick={() => setEditing(s.id)} role="button" tabIndex={0}>
+                  <span className="s-title" title={`${s.title}\nDouble-click to rename`}>
+                    {s.title}
+                  </span>
+                  {runningIds.has(s.id) ? <span className={`running-dot ${ultraIds.has(s.id) ? 'ultra' : ''}`} title="Working" /> : <span className="s-meta">{when(s.updatedAt)}</span>}
+                  <button
+                    className="s-act"
+                    title="Rename"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditing(s.id);
+                    }}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  <button
+                    className="s-act s-del"
+                    title="Delete session"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDelete(s);
+                    }}
+                  >
+                    <Trash size={13} />
+                  </button>
+                </div>
+              ),
+            )}
           </div>
         ))}
       </div>
@@ -96,7 +118,8 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
   );
 }
 
-export function TopBar({ title, projectDir, collapsed, onToggleSidebar, onPickFolder, voiceMode, onToggleVoice, onSettings }) {
+export function TopBar({ title, canRename, onRename, projectDir, collapsed, onToggleSidebar, onPickFolder, voiceMode, onToggleVoice, onSettings, panelOpen, onTogglePanel }) {
+  const [editing, setEditing] = useState(false);
   return (
     <header className="topbar">
       {collapsed && (
@@ -109,7 +132,20 @@ export function TopBar({ title, projectDir, collapsed, onToggleSidebar, onPickFo
           <Folder size={14} /> {projectDir ? base(projectDir) : 'Choose folder'}
         </button>
         <span className="sep">/</span>
-        <span className="crumb-title">{title}</span>
+        {editing ? (
+          <RenameInput
+            value={title}
+            className="crumb-edit"
+            onDone={(t) => {
+              setEditing(false);
+              if (t != null && t !== title) onRename(t);
+            }}
+          />
+        ) : (
+          <span className={`crumb-title ${canRename ? 'renamable' : ''}`} title={canRename ? 'Click to rename' : undefined} onClick={() => canRename && setEditing(true)}>
+            {title}
+          </span>
+        )}
       </div>
       <div className="spacer" />
       <button className={`ghost-btn voice-toggle ${voiceMode ? 'on' : ''}`} onClick={onToggleVoice} title="Voice mode (Ctrl+Shift+V)">
@@ -118,6 +154,11 @@ export function TopBar({ title, projectDir, collapsed, onToggleSidebar, onPickFo
       <button className="icon-btn" onClick={onSettings} title="Settings (Ctrl+,)">
         <SettingsIcon />
       </button>
+      {!panelOpen && (
+        <button className="icon-btn" onClick={onTogglePanel} title="Show workspace panel (Ctrl+J)">
+          <PanelRightOpen />
+        </button>
+      )}
     </header>
   );
 }
@@ -180,31 +221,65 @@ export function Welcome({ projectDir, recent, onPickFolder, onUseFolder, needsKe
   );
 }
 
-export function TodoPanel({ todos, ultra }) {
-  const [open, setOpen] = useState(true);
-  if (!todos || !todos.length) return null;
-  const done = todos.filter((t) => t.status === 'completed').length;
-  const current = todos.find((t) => t.status === 'in_progress');
+function RenameInput({ value, onDone, className = '' }) {
+  const [v, setV] = useState(value);
+  const ref = useRef(null);
+  const finished = useRef(false);
+  useEffect(() => {
+    ref.current && ref.current.select();
+  }, []);
+  const finish = (val) => {
+    if (finished.current) return;
+    finished.current = true;
+    onDone(val == null ? null : val.replace(/\s+/g, ' ').trim() || null);
+  };
   return (
-    <div className={`todo-panel fade-in ${ultra ? 'ultra' : ''}`}>
-      <div className="todo-head" onClick={() => setOpen(!open)}>
-        <ListTodo size={14} />
-        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{open ? 'Plan' : current ? current.activeForm || current.content : 'Plan'}</span>
-        <span className="count">
-          {done}/{todos.length}
-        </span>
-        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+    <input
+      ref={ref}
+      className={`rename-input ${className}`}
+      value={v}
+      maxLength={120}
+      autoFocus
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => finish(v)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') finish(v);
+        else if (e.key === 'Escape') finish(null);
+      }}
+    />
+  );
+}
+
+// In-app confirmation, used instead of the system dialog.
+export function ConfirmDialog({ title, body, detail, confirmLabel = 'Delete', danger = true, onConfirm, onCancel }) {
+  const btn = useRef(null);
+  useEffect(() => {
+    btn.current && btn.current.focus();
+    const onKey = (e) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+  return (
+    <div className="modal-back confirm-back fade-in" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div className="confirm-icon">
+          <TriangleAlert size={18} />
+        </div>
+        <h3 id="confirm-title">{title}</h3>
+        <p>{body}</p>
+        {detail && <ul className="confirm-detail">{detail.map((d) => <li key={d}>{d}</li>)}</ul>}
+        <div className="confirm-actions">
+          <button className="btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button ref={btn} className={`btn ${danger ? 'danger-solid' : 'primary'}`} onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+        </div>
       </div>
-      <div className="todo-bar">
-        <div style={{ width: `${(done / todos.length) * 100}%` }} />
-      </div>
-      {open && (
-        <ul className="todo-list">
-          {todos.map((t, i) => (
-            <TodoLine key={i} t={t} />
-          ))}
-        </ul>
-      )}
     </div>
   );
 }

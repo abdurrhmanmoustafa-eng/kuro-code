@@ -4,7 +4,8 @@ import { newView, applyEvent, viewFromSession } from './state.js';
 import Chat from './components/Chat.jsx';
 import Composer from './components/Composer.jsx';
 import Settings from './components/Settings.jsx';
-import { Sidebar, TopBar, Welcome, TodoPanel, Toast } from './components/Shell.jsx';
+import { Sidebar, TopBar, Welcome, Toast, ConfirmDialog } from './components/Shell.jsx';
+import Panel, { BrowserSlot, BrowserBar, BrowserStatus, BrowserHead } from './components/Panel.jsx';
 import { useVoice } from './hooks/useVoice.js';
 
 const HELP = `### K3 Labs quick guide
@@ -12,8 +13,11 @@ const HELP = `### K3 Labs quick guide
 - **Model**: pick any model from any provider in the model menu, or type any model id. Add keys in Settings → Providers.
 - **Effort**: Light → Medium → High → Max, plus **Ultracode** for big tasks: it plans, builds and tests autonomously for hours until everything is verified.
 - **Permissions**: *Ask* (default) asks before edits and commands, *Accept edits*, *Full auto*, or *Plan* (read-only).
+- **Workspace panel** (Ctrl+J): plan, context, running subagents and commands, files changed, and a live **browser** you can watch and take control of.
+- **Sessions**: double-click a session (or the title at the top) to rename it.
 - **Attach** files, images, PDFs or folders with the paperclip, by pasting, or by dropping them on the window.
 - **Voice**: the mic dictates; **Voice** in the top bar starts a hands-free conversation.
+- **While it works**: type to steer it. A queued message has **Send now** and **Delete**. \`/btw <question>\` asks a quick side question and the agent keeps working.
 - **Commands**: \`/clear\` new session · \`/compact\` free up context · \`/init\` write a K3.md for this project · plus your own commands and skills.
 - **Extensions**: skills, plugins and MCP servers live in Settings. Claude Code skills, commands, agents and plugins work too.`;
 
@@ -59,6 +63,14 @@ export default function App() {
   const [tick, setTick] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [runEnded, setRunEnded] = useState(0);
+  const [panelOpen, setPanelOpen] = useState(true);
+  const [browser, setBrowser] = useState({ open: false });
+  const [browserExpanded, setBrowserExpanded] = useState(false);
+  const [confirm, setConfirm] = useState(null);
+  useEffect(() => {
+    api.invoke('browser:state').then(setBrowser).catch(() => {});
+    return api.on('browser:state', setBrowser);
+  }, []);
 
   const views = useRef(new Map()); // sessionId | 'draft' -> view
   const draftInFlight = useRef(null);
@@ -105,6 +117,7 @@ export default function App() {
       setEffort(st.effort);
       setMode(st.permissionMode);
       setProjectDir(st.lastProject || null);
+      setPanelOpen(st.panelOpen !== false);
       views.current.set('draft', newView(null));
       setReady(true);
       if (!st.onboarded) {
@@ -121,6 +134,8 @@ export default function App() {
       document.removeEventListener('drop', stop);
     };
   }, [toast]);
+
+  useEffect(() => api.on('sessions:changed', () => refreshSessions()), [refreshSessions]);
 
   useEffect(() => {
     if (!ready) return;
@@ -152,12 +167,14 @@ export default function App() {
         applyEvent(v, e);
         if (e.type === 'run_start' || e.type === 'run_end') refreshSessions();
         if (e.type === 'run_end' && e.sessionId === activeRef.current) setRunEnded((n) => n + 1);
+        if (e.type === 'tool_start' && e.name === 'Browser' && e.sessionId === activeRef.current) setPanelOpen(true);
         bump();
       }),
     [adoptDraft, bump, refreshSessions],
   );
 
   const view = (activeId && views.current.get(activeId)) || views.current.get('draft') || newView(null);
+  const runningIdsRef = useRef(new Set());
   const { runningIds, ultraIds } = useMemo(() => {
     const r = new Set();
     const u = new Set();
@@ -169,6 +186,7 @@ export default function App() {
     }
     return { runningIds: r, ultraIds: u };
   }, [tick, sessions]);
+  runningIdsRef.current = runningIds;
 
   // ---------------------------------------------------------------- sessions
   const newSession = useCallback(
@@ -211,14 +229,50 @@ export default function App() {
   );
 
   const deleteSession = useCallback(
-    async (s) => {
-      if (!window.confirm(`Delete "${s.title}"? This removes the conversation history (your project files are not touched).`)) return;
-      await api.invoke('sessions:delete', s.id);
-      views.current.delete(s.id);
-      if (activeRef.current === s.id) newSession();
-      refreshSessions();
+    (s) => {
+      const working = runningIdsRef.current.has(s.id);
+      setConfirm({
+        title: 'Delete this session?',
+        body: `"${s.title}" will be deleted for good. This can't be undone.`,
+        detail: [
+          'The whole conversation, the plan and the agent\'s notes for this session are removed.',
+          'Files in your project folder are not touched, including anything the agent created or changed.',
+          ...(working ? ['The agent is still working on it. It will be stopped first.'] : []),
+        ],
+        confirmLabel: 'Delete session',
+        onConfirm: async () => {
+          setConfirm(null);
+          await api.invoke('sessions:delete', s.id);
+          views.current.delete(s.id);
+          if (activeRef.current === s.id) newSession();
+          refreshSessions();
+        },
+      });
     },
     [newSession, refreshSessions],
+  );
+
+  const renameSession = useCallback(
+    async (s, title) => {
+      try {
+        await api.invoke('sessions:rename', s.id, title);
+      } catch (e) {
+        toast(errMsg(e), true);
+      }
+      refreshSessions();
+    },
+    [refreshSessions, toast],
+  );
+
+  const togglePanel = useCallback(
+    (open) => {
+      setPanelOpen((cur) => {
+        const next = typeof open === 'boolean' ? open : !cur;
+        api.invoke('settings:set', { panelOpen: next }).then(setSettings).catch(() => {});
+        return next;
+      });
+    },
+    [],
   );
 
   // ---------------------------------------------------------------- model / effort / mode
@@ -324,9 +378,25 @@ export default function App() {
       }
       return bump();
     }
+    const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec(text);
+    if (btw) {
+      const question = (btw[1] || '').trim();
+      if (!question) return toast('Type a question after /btw, for example: /btw what file are you on?');
+      const item = { kind: 'btw', id: lid(), question, state: 'streaming', text: '' };
+      v.items.push(item);
+      bump();
+      try {
+        const answer = await api.invoke('agent:btw', { sessionId: activeRef.current, id: item.id, question, provider, model });
+        if (!item.text) Object.assign(item, { state: 'done', text: answer });
+      } catch (e) {
+        Object.assign(item, { state: 'error', error: errMsg(e) });
+      }
+      return bump();
+    }
     const sendText = /^\/init\s*$/.test(text) ? INIT_PROMPT : rawText;
     const running = v.running;
-    v.items.push({ kind: 'user', id: lid(), text: rawText, attachments: atts.map((a) => ({ name: a.name, kind: a.kind, preview: a.preview })), queued: running });
+    const queueId = running ? lid() : undefined;
+    v.items.push({ kind: 'user', id: lid(), text: rawText, attachments: atts.map((a) => ({ name: a.name, kind: a.kind, preview: a.preview })), queued: running, queueId });
     setAttachments([]);
     if (!activeRef.current) draftInFlight.current = v;
     if (!running) {
@@ -346,6 +416,7 @@ export default function App() {
         effort,
         permissionMode: mode,
         projectDir,
+        queueId,
       });
       if (!views.current.has(r.sessionId)) adoptDraft(v, r.sessionId);
       refreshSessions();
@@ -360,6 +431,34 @@ export default function App() {
   };
 
   const stop = () => activeId && api.invoke('agent:stop', activeId);
+  // Queued message buttons: "Send now" hands it over at once, "Delete" takes it back.
+  const onQueue = useCallback(
+    async (item, action) => {
+      const v = views.current.get(activeRef.current);
+      if (!v || !item.queueId) return;
+      const res = await api.invoke('agent:queue', activeRef.current, item.queueId, action).catch(() => 'gone');
+      if (action === 'remove') {
+        if (res === 'removed') {
+          const i = v.items.indexOf(item);
+          if (i >= 0) v.items.splice(i, 1);
+        } else toast('Too late to delete: the agent already read it.');
+      } else if (res === 'now' || res === 'after_tool') {
+        item.sendingNow = true;
+        if (res === 'after_tool') toast('A tool is running. Your message goes in the moment it finishes.');
+      }
+      bump();
+    },
+    [bump, toast],
+  );
+  const onDismiss = useCallback(
+    (item) => {
+      const v = views.current.get(activeRef.current) || views.current.get('draft');
+      const i = v ? v.items.indexOf(item) : -1;
+      if (i >= 0) v.items.splice(i, 1);
+      bump();
+    },
+    [bump],
+  );
   const respond = (requestId, response) => api.invoke('agent:respond', requestId, response);
 
   // ---------------------------------------------------------------- voice
@@ -418,6 +517,9 @@ export default function App() {
       } else if (e.ctrlKey && !e.shiftKey && k === 'b') {
         e.preventDefault();
         setCollapsed((c) => !c);
+      } else if (e.ctrlKey && !e.shiftKey && k === 'j') {
+        e.preventDefault();
+        togglePanel();
       } else if (e.ctrlKey && e.shiftKey && k === 'v') {
         e.preventDefault();
         toggleVoice();
@@ -433,6 +535,11 @@ export default function App() {
   const needsKey = !!cur && !cur.hasKey && !cur.noKey && !cur.custom;
   const activeMeta = sessions.find((s) => s.id === activeId);
   const title = activeMeta ? activeMeta.title : 'New session';
+  const browserHidden = !!settingsTab || !!confirm;
+  const closeBrowser = () => {
+    setBrowserExpanded(false);
+    api.invoke('browser:close');
+  };
 
   return (
     <div className="app">
@@ -444,6 +551,7 @@ export default function App() {
         onSelect={selectSession}
         onNew={() => newSession()}
         onDelete={deleteSession}
+        onRename={renameSession}
         onSettings={() => setSettingsTab('providers')}
         onPlugins={() => setSettingsTab('plugins')}
         onCollapse={() => setCollapsed(true)}
@@ -468,9 +576,9 @@ export default function App() {
           addFiles([...e.dataTransfer.files]);
         }}
       >
-        <TopBar title={title} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} voiceMode={voiceMode} onToggleVoice={toggleVoice} onSettings={() => setSettingsTab('providers')} />
-        <div className={`chat-wrap ${view.todos && view.todos.length ? "has-todos" : ""}`}>
-          <Chat view={view} tick={tick} onRespond={respond}>
+        <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} voiceMode={voiceMode} onToggleVoice={toggleVoice} onSettings={() => setSettingsTab('providers')} />
+        <div className="chat-wrap">
+          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss}>
             {view.items.length === 0 && (
               <Welcome
                 projectDir={projectDir}
@@ -484,7 +592,14 @@ export default function App() {
               />
             )}
           </Chat>
-          <TodoPanel todos={view.todos} ultra={view.effort === 'ultracode'} />
+          {browser.open && browserExpanded && (
+            <div className="browser-stage fade-in">
+              <BrowserHead state={browser} expanded onExpand={() => setBrowserExpanded(false)} onClose={closeBrowser} />
+              <BrowserBar state={browser} />
+              <BrowserStatus state={browser} />
+              <BrowserSlot active={!browserHidden} className="b-view" />
+            </div>
+          )}
         </div>
         <Composer
           view={view}
@@ -514,6 +629,25 @@ export default function App() {
         />
         {dragging && <div className="drop-overlay">Drop to attach</div>}
       </main>
+      <Panel
+        view={view}
+        open={panelOpen}
+        onClose={() => togglePanel(false)}
+        projectDir={projectDir}
+        onPickFolder={pickFolder}
+        providerName={cur ? cur.name : ''}
+        model={model}
+        effort={effort}
+        mode={mode}
+        contextWindow={ctxWindow}
+        browser={browser}
+        browserExpanded={browserExpanded}
+        onExpandBrowser={() => setBrowserExpanded((x) => !x)}
+        onCloseBrowser={closeBrowser}
+        browserHidden={browserHidden}
+        onOpenFile={(p) => api.invoke('shell:openPath', p)}
+      />
+      {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}
       {settingsTab && (
         <Settings
           tab={settingsTab}

@@ -9,11 +9,15 @@ const { buildSystemPrompt, loadProjectInstructions, COMPACT_SYSTEM, compactPromp
 const fsTools = require('./tools/fs');
 const shellTools = require('./tools/shell');
 const webTools = require('./tools/web');
+const { Browser } = require('./tools/browser');
 const { validateInput, isInside, resolvePath, truncateMiddle } = require('./tools/util');
 
 const SAFE_COMMAND = /^\s*(ls|dir|pwd|echo|cat|type|head|tail|wc|which|where|whoami|date|git (status|diff|log|show|branch|remote -v|rev-parse)|node (-v|--version)|npm (-v|--version|ls)|python3? --version|tree)\b[^;&|><`$]*$/i;
 
 let agentSeq = 0;
+// Request-size limits learned from "413 payload too large" answers, per provider, for this app run.
+const learnedLimits = new Map();
+const DEFAULT_REQUEST_BYTES = 8 * 1024 * 1024;
 
 class Agent {
   constructor(o) {
@@ -32,10 +36,13 @@ class Agent {
     this.agentDef = o.agentDef || null;
     this.messages = o.messages || [];
     this.todos = o.todos || [];
+    // Messages replaced by compaction, kept only so the chat can still show the earlier work.
+    this.archive = o.archive || [];
     this.readFiles = new Map();
     this.pendingInjections = [];
     this.totalUsage = { input: 0, output: 0 };
     this.lastContextTokens = o.lastContextTokens || 0;
+    this.maxRetries = o.maxRetries != null ? o.maxRetries : null;
     this.completed = null;
     this.running = false;
   }
@@ -54,13 +61,32 @@ class Agent {
     if (this.hooks && this.hooks.emit) this.hooks.emit({ agentId: this.id, ...evt });
   }
 
-  inject(text) {
-    this.pendingInjections.push(text);
+  inject(text, id) {
+    this.pendingInjections.push({ id: id || `q${++agentSeq}`, text });
+  }
+
+  // Take a queued message back before the agent reads it.
+  removeInjection(id) {
+    const n = this.pendingInjections.length;
+    this.pendingInjections = this.pendingInjections.filter((q) => q.id !== id);
+    return this.pendingInjections.length < n;
+  }
+
+  // "Send now": if the model is thinking or writing, stop that call and start the turn again with
+  // the queued messages. If a tool is running, they go in as soon as it finishes.
+  sendNow(id) {
+    if (!this.pendingInjections.some((q) => q.id === id)) return 'gone';
+    if (this.turnAbort) {
+      this.interrupting = true;
+      this.turnAbort.abort();
+      return 'now';
+    }
+    return 'after_tool';
   }
 
   takeInjections() {
-    if (this.pendingInjections.length) this.emit({ type: 'injected', count: this.pendingInjections.length });
-    const out = this.pendingInjections.map((t) => ({ type: 'text', text: `<user-message>The user sent this while you were working:\n${t}\n</user-message>` }));
+    if (this.pendingInjections.length) this.emit({ type: 'injected', ids: this.pendingInjections.map((q) => q.id) });
+    const out = this.pendingInjections.map((q) => ({ type: 'text', text: `<user-message>The user sent this while you were working:\n${q.text}\n</user-message>` }));
     this.pendingInjections = [];
     return out;
   }
@@ -71,6 +97,7 @@ class Agent {
     const skills = ext ? ext.skills(this.cwd) : [];
     const tools = [fsTools.Read, fsTools.Write, fsTools.Edit, fsTools.LS, fsTools.Glob, fsTools.Grep, shellTools.Bash, shellTools.BashOutput, shellTools.KillShell, webTools.WebFetch, TodoWrite];
     if (this.depth < (this.settings.maxAgentDepth || 1)) tools.push(makeTaskTool(ext ? ext.agents(this.cwd) : []));
+    if (this.services.browser && this.settings.browserTool !== false) tools.push(Browser);
     if (skills.length) tools.push(SkillTool);
     if (!this.isSubagent && !this.autonomous) tools.push(AskUser);
     if (this.autonomous) tools.push(TaskComplete);
@@ -106,6 +133,7 @@ class Agent {
 
   needsApproval(tool, input) {
     if (tool.readOnly || tool.meta) return false;
+    if (tool.approvalFree && tool.approvalFree(input || {})) return false;
     if (this.permissionMode === 'auto') return false;
     if (this.session.allowed.has(tool.name)) return false;
     if (tool.name === 'Bash' && SAFE_COMMAND.test(input.command || '')) return false;
@@ -138,7 +166,7 @@ class Agent {
     if (!tool) return done({ isError: true, content: `Unknown tool "${tu.name}". Available: ${(this.toolset || []).map((t) => t.name).join(', ')}` });
     const invalid = validateInput(tool.input_schema, tu.input);
     if (invalid) return done({ isError: true, content: `Invalid input for ${tu.name}: ${invalid}` });
-    if (this.permissionMode === 'plan' && !tool.readOnly && !tool.meta) {
+    if (this.permissionMode === 'plan' && !tool.readOnly && !tool.meta && !(tool.kind === 'browser' && tool.approvalFree(tu.input || {}))) {
       return done({ isError: true, denied: true, content: 'Plan mode is on: you may only read and research. Present your plan to the user instead of making changes.' });
     }
     if (this.needsApproval(tool, tu.input)) {
@@ -198,34 +226,139 @@ class Agent {
   }
 
   // ---------------------------------------------------------------- model
+  // How many times a temporary provider failure is retried before it reaches the user. Ultracode runs
+  // unattended for hours, so it rides out long outages; its subagents inherit the same patience.
+  get retryLimit() {
+    if (this.maxRetries != null) return this.maxRetries;
+    return this.autonomous ? 100 : 10;
+  }
+
   async callModel(signal, { messages, system, tools, effort, quiet } = {}) {
     const adapter = getAdapter(this.cfg.api);
-    // Temporary provider failures (dropped streams, overloads, 5xx) are retried quietly with a growing
-    // pause - up to 10 retries, 12 in Ultracode - before the error reaches the user.
-    const maxRetries = this.autonomous ? 12 : 10;
+    // Temporary provider failures (dropped streams, overloads, 5xx) are retried with a growing pause.
+    // The UI shows one live status line for the whole streak: it counts down, ticks the retry number,
+    // disappears when a retry works, and stays as an error only if every retry fails.
+    const maxRetries = this.retryLimit;
     const baseDelay = this.settings.retryBaseMs != null ? this.settings.retryBaseMs : 2000;
+    const retryId = `retry-${this.id}-${++agentSeq}`;
+    let retried = 0;
+    let shrinks = 0;
     for (let attempt = 1; ; attempt++) {
+      if (!messages) this.fitRequest(this.requestLimit());
+      // Each attempt gets its own abort switch so "Send now" can stop just this model call.
+      const tc = new AbortController();
+      const onAbort = () => tc.abort();
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      if (!messages) this.turnAbort = tc;
       try {
-        return await adapter.streamTurn({
+        const r = await adapter.streamTurn({
           cfg: this.cfg,
           model: this.model,
           system: system || this.systemPrompt(),
           messages: messages || this.messages,
           tools: tools === undefined ? this.toolDefs : tools,
           effort: effort || this.effort,
-          signal,
+          signal: tc.signal,
           settings: this.settings,
           onEvent: quiet ? () => {} : (e) => this.emit(e),
         });
+        if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
+        return r;
       } catch (err) {
-        if (signal && signal.aborted) throw abortError();
-        if (!isTransient(err) || attempt > maxRetries) throw err;
-        const delay = Math.min(30000, baseDelay * 2 ** (attempt - 1));
-        this.emit({ type: 'notice', level: 'warn', text: `${err.message} - retrying in ${Math.max(1, Math.round(delay / 1000))}s (retry ${attempt} of ${maxRetries})` });
+        if (signal && signal.aborted) {
+          if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
+          throw abortError();
+        }
+        if (!messages && this.interrupting && tc.signal.aborted) {
+          this.interrupting = false;
+          if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
+          const e = new Error('Interrupted for a new message');
+          e.name = 'Interrupt';
+          throw e;
+        }
+        // The provider refused the body as too big: learn a smaller limit, trim old tool output
+        // and images (or compact), then send again. Not counted as a retry.
+        if (!messages && isTooLarge(err) && shrinks < 4) {
+          shrinks++;
+          const before = this.requestBytes();
+          const limit = Math.max(64 * 1024, Math.floor(Math.min(before, this.requestLimit()) * 0.6));
+          this.payloadLimit = limit;
+          learnedLimits.set(this.limitKey(), limit);
+          this.fitRequest(limit);
+          if (this.requestBytes() > limit && this.messages.length >= 2) {
+            this.emit({ type: 'notice', level: 'info', text: `The provider rejected the request as too large (${mb(before)}). Compacting the conversation to make it fit...` });
+            if (!quiet) this.emit({ type: 'turn_reset' });
+            await this.compact(signal, { continuing: true });
+          } else {
+            this.emit({ type: 'notice', level: 'info', text: `The provider rejected the request as too large (${mb(before)}). Trimmed old tool output and images to ${mb(this.requestBytes())} and sent it again.` });
+            if (!quiet) this.emit({ type: 'turn_reset' });
+          }
+          attempt--;
+          continue;
+        }
+        if (isTooLarge(err) && !messages) {
+          err.message = `${err.message}\n\nThe request was still too large for this provider after trimming the history. The latest message or attachment is probably too big on its own: try a shorter message, a smaller file, or a new session.`;
+        }
+        if (!isTransient(err) || attempt > maxRetries) {
+          if (retried) {
+            this.emit({ type: 'retry', id: retryId, state: 'failed', error: err.message, attempt: retried, max: maxRetries });
+            err.retryReported = true;
+          }
+          throw err;
+        }
+        const delay = Math.min(this.settings.retryMaxMs || 30000, baseDelay * 2 ** (attempt - 1));
+        retried = attempt;
+        this.emit({ type: 'retry', id: retryId, state: 'waiting', error: err.message, attempt, max: maxRetries, delay, until: Date.now() + delay });
         if (!quiet) this.emit({ type: 'turn_reset' });
         await sleep(delay, signal);
+        this.emit({ type: 'retry', id: retryId, state: 'retrying', error: err.message, attempt, max: maxRetries });
+      } finally {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        if (this.turnAbort === tc) this.turnAbort = null;
       }
     }
+  }
+
+  limitKey() {
+    return this.cfg.id || this.cfg.baseURL || this.cfg.name || 'default';
+  }
+
+  requestLimit() {
+    const set = this.settings.maxRequestMB ? this.settings.maxRequestMB * 1024 * 1024 : DEFAULT_REQUEST_BYTES;
+    return Math.min(set, this.payloadLimit || Infinity, learnedLimits.get(this.limitKey()) || Infinity);
+  }
+
+  // Approximate size of the HTTP body for the next model call.
+  requestBytes() {
+    let n = (this.systemPrompt() || '').length + JSON.stringify(this.toolDefs || []).length + 512;
+    for (const m of this.messages) n += JSON.stringify(m.raw || m.content || '').length + 32;
+    return n;
+  }
+
+  // Keep the request under `limit` bytes. Oldest first: drop images and documents, then shorten
+  // tool output, then shorten large tool inputs (written files). The newest messages stay whole
+  // as long as possible. Returns true if anything changed.
+  fitRequest(limit) {
+    if (this.requestBytes() <= limit) return false;
+    const msgs = this.messages;
+    const passes = [
+      { tail: 6, fn: stripMedia },
+      { tail: 6, fn: (m) => shortenResults(m, 2000) },
+      { tail: 6, fn: (m) => shortenInputs(m, 1000) },
+      { tail: 1, fn: stripMedia },
+      { tail: 1, fn: (m) => shortenResults(m, 1500) },
+      { tail: 1, fn: (m) => shortenInputs(m, 800) },
+      { tail: 1, fn: (m) => shortenResults(m, 300) },
+    ];
+    let changed = false;
+    for (const p of passes) {
+      const end = Math.max(0, msgs.length - p.tail);
+      for (let i = 0; i < end; i++) {
+        if (p.fn(msgs[i])) changed = true;
+        if (this.requestBytes() <= limit) return true;
+      }
+    }
+    return changed;
   }
 
   contextWindow() {
@@ -243,7 +376,7 @@ class Agent {
   async compact(signal, { continuing } = {}) {
     if (this.messages.length < 2) return null;
     this.emit({ type: 'compact_start' });
-    const maxChars = Math.min(this.contextWindow() * 0.5, 400000) * 3;
+    const maxChars = Math.min(Math.min(this.contextWindow() * 0.5, 400000) * 3, Math.floor(this.requestLimit() * 0.7));
     let transcript = renderTranscript(this.messages);
     if (transcript.length > maxChars) {
       const head = Math.floor(maxChars * 0.25);
@@ -260,6 +393,7 @@ class Agent {
     if (!summary) throw new Error('Compaction produced an empty summary');
     const todoState = this.todos.length ? `\n\nCurrent todo list:\n${this.todos.map((t) => `- [${t.status}] ${t.content}`).join('\n')}` : '';
     const tail = continuing ? '\n\nContinue the work from where it left off. Do not ask the user to repeat anything.' : '';
+    this.archive.push(...this.messages.map(archiveCopy));
     this.messages = [{ role: 'user', content: [{ type: 'text', text: `This session continues from an earlier conversation that was compacted to save context. Summary of the earlier conversation:\n\n${summary}${todoState}${tail}` }] }];
     this.readFiles.clear();
     this.lastContextTokens = Math.round(summary.length / 4);
@@ -308,7 +442,20 @@ class Agent {
         await this.maybeCompact(signal);
         turns++;
         this.emit({ type: 'assistant_start', turn: turns, elapsed: Date.now() - started });
-        const result = await this.callModel(signal);
+        let result;
+        try {
+          result = await this.callModel(signal);
+        } catch (err) {
+          if (err.name !== 'Interrupt') throw err;
+          // The user pressed "Send now": drop the half-finished reply and hand over their message.
+          this.emit({ type: 'turn_reset' });
+          this.emit({ type: 'assistant_end', stopReason: 'interrupted' });
+          const add = this.takeInjections();
+          const last = this.messages[this.messages.length - 1];
+          if (last && last.role === 'user') last.content = [...last.content, ...add];
+          else this.messages.push({ role: 'user', content: add });
+          continue;
+        }
         this.messages.push({ role: 'assistant', content: result.content, raw: result.raw, provider: result.provider, model: result.model });
         this.addUsage(result.usage);
         this.lastContextTokens = (result.usage.input || 0) + (result.usage.output || 0) || Math.round(JSON.stringify(this.messages).length / 4);
@@ -452,6 +599,7 @@ function makeTaskTool(agentDefs) {
         hooks: parent.hooks,
         session: parent.session,
         agentDef: def,
+        maxRetries: parent.retryLimit,
       });
       parent.emit({ type: 'subagent_start', toolUseId: ctx.toolUseId, childId: child.id, description: input.description, subagentType: (def && def.name) || 'general-purpose', model: child.model, effort: childEffort });
       try {
@@ -522,6 +670,96 @@ const TaskComplete = {
 };
 
 // ------------------------------------------------------------------ helpers
+// A light copy for the chat history: no image data, tool output cut to what the chat shows.
+function archiveCopy(m) {
+  const slim = (b) => {
+    if (!b) return b;
+    if (b.type === 'image' || b.type === 'document') return null;
+    if (b.type === 'tool_result') {
+      const t = typeof b.content === 'string' ? b.content : (b.content || []).map((x) => (x.type === 'text' ? x.text : '')).join('\n');
+      return { ...b, content: t.slice(0, 6000) };
+    }
+    return b;
+  };
+  return { role: m.role, content: (m.content || []).map(slim).filter(Boolean), archived: true };
+}
+
+const MEDIA_NOTE = '[image removed from the history to keep the request small]';
+function stripMediaList(list) {
+  let changed = false;
+  const out = list.map((b) => {
+    if (b && (b.type === 'image' || b.type === 'document')) {
+      changed = true;
+      return { type: 'text', text: b.type === 'image' ? MEDIA_NOTE : `[document ${b.name || ''} removed from the history to keep the request small]` };
+    }
+    if (b && b.type === 'tool_result' && Array.isArray(b.content)) {
+      const r = stripMediaList(b.content);
+      if (r.changed) {
+        changed = true;
+        return { ...b, content: r.out };
+      }
+    }
+    return b;
+  });
+  return { out, changed };
+}
+function stripMedia(m) {
+  if (!Array.isArray(m.content)) return false;
+  const r = stripMediaList(m.content);
+  if (r.changed) m.content = r.out;
+  return r.changed;
+}
+function shortText(t, max) {
+  return t.length > max ? truncateMiddle(t, max) + '\n[shortened later to keep the request small]' : t;
+}
+function shortenResults(m, max) {
+  if (m.role !== 'user' || !Array.isArray(m.content)) return false;
+  let changed = false;
+  m.content = m.content.map((b) => {
+    if (!b || b.type !== 'tool_result') return b;
+    if (typeof b.content === 'string' && b.content.length > max + 200) {
+      changed = true;
+      return { ...b, content: shortText(b.content, max) };
+    }
+    if (Array.isArray(b.content)) {
+      let c2 = false;
+      const content = b.content.map((x) => (x && x.type === 'text' && x.text.length > max + 200 ? ((c2 = true), { ...x, text: shortText(x.text, max) }) : x));
+      if (c2) {
+        changed = true;
+        return { ...b, content };
+      }
+    }
+    return b;
+  });
+  return changed;
+}
+function shortenInputs(m, max) {
+  if (m.role !== 'assistant' || !Array.isArray(m.content)) return false;
+  let changed = false;
+  m.content = m.content.map((b) => {
+    if (!b || b.type !== 'tool_use' || JSON.stringify(b.input || {}).length < max * 2) return b;
+    const input = {};
+    for (const [k, v] of Object.entries(b.input || {})) {
+      if (typeof v === 'string' && v.length > max) {
+        changed = true;
+        input[k] = v.slice(0, max) + `... [${v.length - max} more chars, shortened later to keep the request small]`;
+      } else input[k] = v;
+    }
+    return { ...b, input };
+  });
+  // The provider's raw copy would be sent instead of the shortened content, so drop it.
+  if (changed) delete m.raw;
+  return changed;
+}
+function isTooLarge(err) {
+  if (!err) return false;
+  if (err.status === 413) return true;
+  return /\b413\b|payload.{0,40}(too large|exceeds|maximum)|request entity too large|(body|request).{0,30}too large|maximum allowed size/i.test(String(err.message || ''));
+}
+function mb(n) {
+  return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
+}
+
 function renderTranscript(messages) {
   const parts = [];
   for (const m of messages) {
@@ -576,4 +814,4 @@ function sleep(ms, signal) {
   });
 }
 
-module.exports = { Agent, renderTranscript, isTransient };
+module.exports = { Agent, renderTranscript, isTransient, isTooLarge };

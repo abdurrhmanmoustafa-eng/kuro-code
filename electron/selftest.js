@@ -6,7 +6,7 @@ const path = require('path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function run({ win, store, app }) {
+async function run({ win, store, app, browser }) {
   const out = process.env.K3_SELFTEST_OUT || path.join(app.getPath('temp'), 'k3-selftest');
   const project = process.env.K3_SELFTEST_PROJECT;
   const mock = process.env.K3_MOCK_URL;
@@ -139,6 +139,8 @@ async function run({ win, store, app }) {
       check('file was written and edited on disk', file.includes('Welcome to K3 Labs'), file);
       check('command output reached the model', /Hello, world! Welcome to K3 Labs/.test(s.lastText), s.lastText);
       const folded = await js(`(() => { const b = document.querySelector('.work-toggle'); return b ? b.textContent.replace(/\\s+/g, ' ').trim() : ''; })()`);
+      await waitFor(`[...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Greeting Module Build')`, 8000, 'the summarized title');
+      check('first message becomes a short summarized title', true);
       check('finished run folds its steps behind one line', /Worked for \d+s · 4 steps/.test(folded), folded);
       await shot('02-tool-run');
       await expandWork();
@@ -171,7 +173,7 @@ async function run({ win, store, app }) {
       await waitFor(`!!document.querySelector('.composer.ultra')`, 3000, 'the Ultracode composer');
       await send('#scenario:ultra Build the feature end to end and verify it');
       await waitFor(`!!document.querySelector('.run-bar .ultra-pill')`, 8000, 'the Ultracode status bar');
-      await waitFor(`!!document.querySelector('.todo-panel')`, 8000, 'the plan panel');
+      await waitFor(`!!document.querySelector('.panel .todo-list li')`, 8000, 'the plan in the workspace panel');
       await shot('06-ultracode-running');
       await waitIdle(40000);
       const s = await state();
@@ -179,6 +181,8 @@ async function run({ win, store, app }) {
       check('Ultracode kept going until TaskComplete with all todos done', /ULTRA-REPORT/.test(complete) && s.todos.every((t) => t.status === 'completed'), complete.slice(0, 200));
       check('Ultracode was nudged when it stopped early', s.items.some((i) => i.kind === 'notice'), JSON.stringify(s.items.filter((i) => i.kind === 'notice')));
       await shot('07-ultracode-done');
+      const panel = await js(`(() => { const p = document.querySelector('.panel'); return p ? p.innerText : ''; })()`);
+      check('workspace panel shows environment, context, plan and running', ['Environment', 'Context', 'Plan', 'Running', 'mock-coder', 'Ultracode'].every((w) => panel.includes(w)) && /\d+\/\d+/.test(panel), panel.slice(0, 300));
       await click('.pill-btn[title="Effort level"]');
       await click('.effort-opt', 'High');
     });
@@ -309,11 +313,114 @@ async function run({ win, store, app }) {
       });
     }
 
+    await step('retry status', async () => {
+      await newSession();
+      await fetch(`${mock}/__control`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ failNext: 2 }) });
+      await send('#scenario:basic make a file');
+      await waitFor(`/retrying in \\d+s \\(retry 1 of 10\\)/.test((document.querySelector('.retry-line') || {}).innerText || '')`, 8000, 'the retry countdown');
+      const first = await js(`document.querySelector('.retry-line').innerText`);
+      await shot('20-retry-countdown');
+      await waitFor(`/retry 2 of 10/.test((document.querySelector('.retry-line') || {}).innerText || '')`, 10000, 'the second retry on the same line');
+      const lines = await js(`document.querySelectorAll('.retry-line').length`);
+      await waitIdle(30000);
+      const s = await state();
+      const gone = await js(`document.querySelectorAll('.retry-line').length === 0`);
+      check('retry shows one live line that counts down and clears on success', /retrying in \d+s/.test(first) && lines === 1 && gone && /k3-ok/.test(s.lastText) && !s.items.some((i) => i.kind === 'notice' && /retry/.test(i.text)), `${first} | lines=${lines} gone=${gone}`);
+    });
+
+    await step('warnings fold into the finished work', async () => {
+      // the retry session just finished; add a warning from along the way, then send a new message
+      await js(`(() => { const v = window.__k3.views.get(window.__k3.active()); const i = v.items.findIndex((x) => x.kind === 'tool'); v.items.splice(i, 0, { kind: 'notice', id: 'warn-test', level: 'warn', text: 'WARN-TEST provider busy - retrying' }); return true; })()`);
+      await send('hello again');
+      await waitIdle(20000);
+      await sleep(200);
+      const visible = await js(`[...document.querySelectorAll('.chat-inner > .notice')].some((n) => /WARN-TEST/.test(n.innerText))`);
+      const toggle = await js(`[...document.querySelectorAll('.work-toggle')].map((b) => b.innerText).join(' | ')`);
+      check('warnings from a finished turn fold in with its work', !visible && /1 warning/.test(toggle), toggle);
+    });
+
+    await step('queued messages and /btw', async () => {
+      await newSession();
+      await fetch(`${mock}/__control`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slowMs: 8000 }) });
+      const t0 = Date.now();
+      await send('#scenario:slow take your time');
+      await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return !!v && v.running; })()`, 5000, 'the run to start');
+      await sleep(400);
+      await send('/btw what are you doing');
+      await waitFor(`/BTW-ANSWER: what are you doing \\(with context\\)/.test((document.querySelector('.btw-card') || {}).innerText || '')`, 8000, 'the /btw answer');
+      const stillRunning = await js(`window.__k3.views.get(window.__k3.active()).running`);
+      check('/btw answers a side question while the agent keeps working', stillRunning);
+      await send('queued one');
+      await waitFor(`!!document.querySelector('.msg-user.queued .q-btn')`, 3000, 'the queued message buttons');
+      await shot('23-queued-message');
+      await click('.msg-user.queued .q-btn', 'Delete');
+      await waitFor(`![...document.querySelectorAll('.msg-user')].some((m) => /queued one/.test(m.innerText))`, 3000, 'the queued message to be deleted');
+      check('a queued message can be deleted before it is sent', true);
+      await send('queued two now');
+      await waitFor(`!!document.querySelector('.msg-user.queued .q-btn')`, 3000, 'the queued message buttons');
+      await click('.msg-user.queued .q-btn', 'Send now');
+      await waitIdle(6000);
+      const took = Date.now() - t0;
+      const s = await state();
+      const posts = await (await fetch(`${mock}/__control`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slowMs: 4000 }) })).json();
+      check('"Send now" hands the message over without waiting for the agent', took < 7500 && !s.items.some((i) => i.kind === 'user' && /queued/.test(i.text) && i.status) && !/SLOW-DONE/.test(s.lastText), `took ${took}ms, last: ${s.lastText}`);
+      await shot('24-btw-and-send-now');
+      void posts;
+    });
+
+    await step('browser', async () => {
+      await newSession();
+      await send('#scenario:browse check the form');
+      await waitFor(`!!document.querySelector('.panel-browser .b-view')`, 15000, 'the live browser in the panel');
+      await waitFor(`!!document.querySelector('.b-help')`, 20000, 'the agent asking for help');
+      const help = await js(`document.querySelector('.b-help').innerText`);
+      check('agent browser opens in the panel and asks you to take over', /sign in/.test(help), help);
+      const page = await browser.wc.executeJavaScript('document.getElementById("out").textContent');
+      check('agent typed and clicked in the real page', page === 'CLICKED:hello k3', page);
+      await shot('21-browser-panel');
+      const img = await browser.wc.capturePage();
+      if (!img.isEmpty()) fs.writeFileSync(path.join(out, '21b-browser-page.png'), img.toPNG());
+      await click('.b-help .btn', 'hand back');
+      await waitIdle(20000);
+      const s = await state();
+      check('handing the browser back lets the agent continue', /BROWSE-OK/.test(s.lastText) && /HANDBACK-OK/.test(s.lastText), s.lastText);
+      await click('.b-head .btn', 'Take control');
+      await waitFor(`/You're in control/.test(document.querySelector('.panel-browser').innerText)`, 4000, 'manual control');
+      await click('.b-head .icon-btn[title="Bigger view"]');
+      await waitFor(`!!document.querySelector('.browser-stage .b-view')`, 4000, 'the large browser view');
+      await shot('22-browser-expanded');
+      await click('.b-head .btn', 'Hand back');
+      await click('.browser-stage .icon-btn[title="Back to the side panel"]');
+      check('take control, hand back and the large view work', true);
+      await click('.panel-top .icon-btn');
+      await waitFor(`!document.querySelector('.panel')`, 3000, 'the panel to hide');
+      await click('.topbar .icon-btn[title^="Show workspace panel"]');
+      await waitFor(`!!document.querySelector('.panel')`, 3000, 'the panel to come back');
+      check('workspace panel hides and shows', true);
+    });
+
+    await step('rename and delete', async () => {
+      await js(`window.__confirmCalled = false; window.confirm = () => { window.__confirmCalled = true; return true; }; true`);
+      await js(`(() => { const it = [...document.querySelectorAll('.session-item')].find((e) => /Mock Session Title|make a file/.test(e.innerText)); it.querySelector('.s-act[title="Rename"]').click(); return true; })()`);
+      await waitFor(`!!document.querySelector('.session-item .rename-input')`, 3000, 'the rename box');
+      await js(`(() => { const i = document.querySelector('.session-item .rename-input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Renamed by test'); i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+      await waitFor(`[...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Renamed by test')`, 4000, 'the new name');
+      check('sessions can be renamed', true);
+      await js(`(() => { const it = [...document.querySelectorAll('.session-item')].find((e) => e.innerText.includes('Renamed by test')); it.querySelector('.s-del').click(); return true; })()`);
+      await waitFor(`!!document.querySelector('.confirm')`, 3000, 'the delete confirmation');
+      const txt = await js(`document.querySelector('.confirm').innerText`);
+      await shot('23-delete-confirm');
+      await click('.confirm .btn', 'Delete session');
+      await waitFor(`![...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Renamed by test')`, 4000, 'the session to go');
+      const sys = await js(`window.__confirmCalled`);
+      check('delete asks in an in-app dialog that explains what happens', /Delete this session\?/.test(txt) && /can't be undone/.test(txt) && /not touched/.test(txt) && !sys, txt);
+    });
+
     await step('reload saved session', async () => {
-      const id = await js(`(() => { const s = [...document.querySelectorAll('.session-item')].find((e) => e.innerText.includes('showcase')); return s ? true : false; })()`);
+      const id = await js(`(() => { const s = [...document.querySelectorAll('.session-item')].find((e) => e.innerText.includes('Greeting Module Build')); return s ? true : false; })()`);
       if (!id) throw new Error('showcase session missing from the sidebar');
       await js(`(() => { for (const [k, v] of window.__k3.views) if (v.items.some((i) => i.kind === 'user' && /showcase/.test(i.text || ''))) window.__k3.views.delete(k); return true; })()`);
-      await click('.session-item', 'showcase');
+      await click('.session-item', 'Greeting Module Build');
       await waitFor(`!!document.querySelector('.work-toggle')`, 5000, 'the saved session to load');
       await expandWork();
       await waitFor(`document.querySelectorAll('.tool').length >= 4`, 3000, 'its tool calls');

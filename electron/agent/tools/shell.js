@@ -101,7 +101,7 @@ const Bash = {
     if (input.run_in_background) {
       const child = spawnShell(input.command, ctx.cwd, pref);
       const id = `shell_${bgSeq++}`;
-      const rec = { id, command: input.command, child, output: '', read: 0, exitCode: null, started: Date.now() };
+      const rec = { id, command: input.command, cwd: ctx.cwd, child, output: '', read: 0, exitCode: null, started: Date.now() };
       const onData = (d) => {
         rec.output += d.toString('utf8');
         if (rec.output.length > 2_000_000) rec.output = rec.output.slice(-1_000_000);
@@ -188,4 +188,16 @@ function killAllBackground() {
   background.clear();
 }
 
-module.exports = { Bash, BashOutput, KillShell, detectShell, killAllBackground };
+function listBackground() {
+  return [...background.values()].map((r) => ({ id: r.id, command: r.command, cwd: r.cwd || '', started: r.started, running: r.exitCode === null, exitCode: r.exitCode, tail: r.output.slice(-1500) }));
+}
+
+function killBackground(id) {
+  const rec = background.get(id);
+  if (!rec) return false;
+  killTree(rec.child);
+  background.delete(id);
+  return true;
+}
+
+module.exports = { Bash, BashOutput, KillShell, detectShell, killAllBackground, listBackground, killBackground };

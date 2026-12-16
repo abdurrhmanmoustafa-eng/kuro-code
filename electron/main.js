@@ -6,12 +6,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { Store } = require('./store');
 const { PRESETS, resolveProvider, getAdapter, contextWindowFor } = require('./agent/providers');
-const { Agent } = require('./agent/agent');
+const { Agent, renderTranscript, isTransient } = require('./agent/agent');
 const { Extensions } = require('./agent/extensions');
 const { McpManager } = require('./agent/mcp');
 const { fileToBlocks, dataToBlocks } = require('./agent/attachments');
 const voice = require('./agent/voice');
-const { killAllBackground, detectShell } = require('./agent/tools/shell');
+const { killAllBackground, detectShell, listBackground, killBackground } = require('./agent/tools/shell');
+const { BrowserController } = require('./browser');
 const { EFFORTS, ORDER } = require('./agent/effort');
 const updater = require('./updater');
 
@@ -37,6 +38,7 @@ let store;
 let extensions;
 let mcp;
 let mcpProject = null;
+let browser = null;
 const runs = new Map(); // sessionId -> { agent, ac, blocker, session }
 const pending = new Map(); // requestId -> { resolve, sessionId, kind }
 
@@ -92,9 +94,47 @@ async function syncMcp(projectDir) {
   await mcp.sync(mcpConfigFor(mcpProject));
 }
 
+// A quick title from the first message, used until (or unless) the model writes a better one.
+const FILLER = /^(hey|hi|hello|yo|ok(ay)?|so|please|pls|um+|well)[,!.\s]+|^(can|could|would|will) you( please)?\s+|^(i (want|need|would like|'d like) (you )?to|i want|help me( to)?|let'?s|please)\s+/i;
 function titleFrom(text) {
-  const t = String(text || '').replace(/\s+/g, ' ').trim();
-  return t ? (t.length > 60 ? t.slice(0, 57) + '…' : t) : 'New session';
+  let t = String(text || '').replace(/```[\s\S]*?```/g, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return 'New session';
+  for (let i = 0; i < 4; i++) t = t.replace(FILLER, '');
+  t = t.split(/(?<=[.!?])\s|\n/)[0].replace(/[.!?,;:]+$/, '');
+  const words = t.split(' ').filter(Boolean);
+  let out = words.slice(0, 7).join(' ');
+  if (out.length > 48) out = out.slice(0, 46).replace(/\s+\S*$/, '');
+  if (!out) return 'New session';
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+// Ask the session's own model for a short title that summarizes the first request.
+async function summarizeTitle(s, text) {
+  try {
+    const cfg = providerCfg(s.provider);
+    if (!cfg.noKey && !cfg.apiKey && !cfg.custom) return;
+    const r = await getAdapter(cfg.api).streamTurn({
+      cfg,
+      model: s.model,
+      system: 'You name chat sessions. Reply with a 2-6 word title in Title Case that summarizes what the user wants. No quotes, no punctuation at the end, nothing else.',
+      messages: [{ role: 'user', content: [{ type: 'text', text: `Title this request:\n\n${String(text).slice(0, 4000)}` }] }],
+      tools: [],
+      effort: 'light',
+      settings: { webSearch: false },
+      onEvent: () => {},
+    });
+    let t = r.content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
+    t = t.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || '';
+    t = t.replace(/^(title:\s*)/i, '').replace(/^["'`*#\s]+|["'`*.\s]+$/g, '').trim();
+    if (!t || t.length > 70 || t.split(/\s+/).length > 10) return;
+    const cur = store.loadSession(s.id);
+    if (!cur || cur.titleSource === 'user') return;
+    store.renameSession(s.id, t);
+    s.title = t;
+    send('sessions:changed', { id: s.id, title: t });
+  } catch {
+    /* the quick title stays */
+  }
 }
 
 // Expand /commands and /skills typed in the composer.
@@ -120,6 +160,7 @@ function startRun(s, blocks) {
   let saveTimer = null;
   const persist = () => {
     s.messages = agent.messages;
+    s.archive = agent.archive;
     s.todos = agent.todos;
     s.contextTokens = agent.lastContextTokens;
     store.saveSession(s);
@@ -149,9 +190,10 @@ function startRun(s, blocks) {
     effort: s.effort,
     permissionMode: s.permissionMode,
     settings,
-    services: { extensions, mcp, normalizeImage },
+    services: { extensions, mcp, normalizeImage, browser },
     hooks: { emit, requestApproval: (req) => ask('approval', req), askUser: (req) => ask('question', req) },
     messages: s.messages,
+    archive: s.archive,
     todos: s.todos,
     lastContextTokens: s.contextTokens,
   });
@@ -167,7 +209,8 @@ function startRun(s, blocks) {
       outcome = await agent.run(blocks, { signal: ac.signal });
     } catch (e) {
       outcome = { stopReason: 'error', error: e.message };
-      send('agent:event', { sessionId: s.id, type: 'notice', level: 'error', text: e.message });
+      // A failure after retries is already on screen as the retry line, now marked failed.
+      if (!e.retryReported) send('agent:event', { sessionId: s.id, type: 'notice', level: 'error', text: e.message });
     } finally {
       clearTimeout(saveTimer);
       s.usage = { input: (s.usage?.input || 0) + agent.totalUsage.input, output: (s.usage?.output || 0) + agent.totalUsage.output };
@@ -319,7 +362,17 @@ function registerIpc() {
     if (r) r.ac.abort();
     store.deleteSession(id);
   });
-  h('sessions:rename', (id, title) => store.renameSession(id, title));
+  h('sessions:rename', (id, title) => {
+    const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!t) throw new Error('A session needs a name.');
+    store.renameSession(id, t, 'user');
+    const r = runs.get(id);
+    if (r) {
+      r.session.title = t;
+      r.session.titleSource = 'user';
+    }
+    return t;
+  });
   h('sessions:update', (id, patch) => {
     const r = runs.get(id);
     if (r) {
@@ -348,20 +401,85 @@ function registerIpc() {
     const cwd = req.projectDir || (s && s.projectDir) || null;
     const text = expandSlash(String(req.text || ''), cwd);
     if (running) {
-      if (text.trim()) running.agent.inject(text);
+      if (text.trim()) running.agent.inject(text, req.queueId);
       return { sessionId: s.id, injected: true };
     }
     if (!s) s = store.newSession({ projectDir: cwd, title: titleFrom(req.text), provider: req.provider || settings.provider, model: req.model || settings.model, effort: req.effort || settings.effort, permissionMode: req.permissionMode || settings.permissionMode });
     Object.assign(s, pick(req, ['provider', 'model', 'effort', 'permissionMode']));
     if (req.projectDir) s.projectDir = req.projectDir;
-    if (s.title === 'New session' && req.text) s.title = titleFrom(req.text);
+    let fresh = false;
+    if ((s.title === 'New session' || !s.messages.length) && s.titleSource !== 'user' && req.text && req.text.trim()) {
+      s.title = titleFrom(req.text);
+      fresh = true;
+    }
     const blocks = [];
     for (const a of req.attachments || []) blocks.push(...(a.blocks || []));
     if (text.trim()) blocks.push({ type: 'text', text });
     if (!blocks.length) throw new Error('Nothing to send.');
     store.saveSession(s);
     startRun(s, blocks);
+    if (fresh && !/^\/\w/.test(req.text.trim())) summarizeTitle(s, req.text);
     return { sessionId: s.id };
+  });
+
+  // A queued message: take it back, or hand it to the agent right away.
+  h('agent:queue', (sessionId, id, action) => {
+    const r = runs.get(sessionId);
+    if (!r) return 'gone';
+    if (action === 'remove') return r.agent.removeInjection(id) ? 'removed' : 'gone';
+    return r.agent.sendNow(id);
+  });
+
+  // /btw: a quick side question. Answered from the conversation so far, without tools, while the
+  // agent keeps working. Nothing is added to the agent's own conversation.
+  h('agent:btw', async (req) => {
+    const r = req.sessionId && runs.get(req.sessionId);
+    const s = r ? r.session : req.sessionId ? store.loadSession(req.sessionId) : null;
+    const cfg = r ? r.agent.cfg : providerCfg(req.provider || (s && s.provider) || store.getSettings().provider);
+    const model = r ? r.agent.model : req.model || (s && s.model);
+    if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error(`No API key set for ${cfg.name}. Add one in Settings → Providers.`);
+    if (!model) throw new Error('Pick a model first.');
+    const msgs = r ? r.agent.messages : (s && s.messages) || [];
+    const todos = r ? r.agent.todos : (s && s.todos) || [];
+    let transcript = renderTranscript(msgs);
+    if (transcript.length > 60000) transcript = '[... earlier part omitted ...]\n\n' + transcript.slice(-60000);
+    const plan = todos.length ? `\n\nCurrent plan:\n${todos.map((t) => `- [${t.status}] ${t.content}`).join('\n')}` : '';
+    const ev = (e) => req.sessionId && send('agent:event', { sessionId: req.sessionId, type: 'btw', id: req.id, ...e });
+    let text = '';
+    for (let attempt = 1; ; attempt++) {
+      try {
+        text = '';
+        ev({ state: 'streaming', text: '' });
+        const out = await getAdapter(cfg.api).streamTurn({
+          cfg,
+          model,
+          system:
+            'You answer a quick side question from the user while their coding agent keeps working on the task. ' +
+            'Use the conversation below for context. You cannot use tools or take actions here, so just answer, briefly and directly. ' +
+            'If the answer needs work the agent has not done yet, say so.',
+          messages: [{ role: 'user', content: [{ type: 'text', text: `<conversation-so-far>\n${transcript || '(nothing yet)'}${plan}\n</conversation-so-far>\n\nSide question: ${req.question}` }] }],
+          tools: [],
+          effort: 'light',
+          settings: { webSearch: false },
+          onEvent: (e) => {
+            if (e.type === 'text_delta') {
+              text += e.text;
+              ev({ state: 'streaming', text });
+            }
+          },
+        });
+        text = out.content.filter((b) => b.type === 'text').map((b) => b.text).join('').replace(/<think>[\s\S]*?<\/think>/g, '').trim() || text;
+        ev({ state: 'done', text });
+        return text;
+      } catch (e) {
+        if (attempt >= 5 || !isTransient(e)) {
+          ev({ state: 'error', error: e.message });
+          throw e;
+        }
+        ev({ state: 'streaming', text: '', note: `Retrying (${attempt} of 4)…` });
+        await new Promise((res) => setTimeout(res, 1500 * attempt));
+      }
+    }
   });
 
   h('agent:stop', (sessionId) => {
@@ -381,9 +499,10 @@ function registerIpc() {
     const s = store.loadSession(sessionId);
     if (!s || s.messages.length < 2) throw new Error('Nothing to compact yet.');
     const cfg = providerCfg(s.provider);
-    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp }, hooks: { emit: (e) => send('agent:event', { sessionId, ...e }) }, messages: s.messages, todos: s.todos });
+    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp }, hooks: { emit: (e) => send('agent:event', { sessionId, ...e }) }, messages: s.messages, archive: s.archive, todos: s.todos });
     const summary = await agent.compact(new AbortController().signal, { continuing: false });
     s.messages = agent.messages;
+    s.archive = agent.archive;
     s.contextTokens = agent.lastContextTokens;
     store.saveSession(s);
     return summary;
@@ -409,6 +528,7 @@ function registerIpc() {
     const builtins = [
       { name: 'clear', description: 'Start a new session', builtin: true },
       { name: 'compact', description: 'Summarize the conversation to free up context', builtin: true },
+      { name: 'btw', description: 'Ask a quick side question; the agent keeps working', argumentHint: '<question>', builtin: true },
       { name: 'init', description: 'Analyze this project and write a K3.md guide for the agent', builtin: true },
       { name: 'help', description: 'Show what K3 Labs can do', builtin: true },
     ];
@@ -473,10 +593,33 @@ function registerIpc() {
     return mcp.status();
   });
 
+  h('shells:list', () => listBackground());
+  h('shells:kill', (id) => killBackground(id));
+  h('project:info', async (dir) => projectInfo(dir));
+
+  h('browser:state', () => browser.state());
+  h('browser:layout', (rect) => browser.setLayout(rect));
+  h('browser:control', (who, note) => (who === 'user' ? browser.takeControl() : browser.handBack(note)));
+  h('browser:navigate', (url) => browser.userNavigate(url));
+  h('browser:nav', (what) => browser.userNav(what));
+  h('browser:open', () => {
+    browser.ensure();
+    browser.pushState();
+  });
+  h('browser:close', () => browser.close());
+
   h('shell:openPath', (p) => shell.openPath(p));
   h('shell:openExternal', (url) => (/^https?:\/\//.test(url) ? shell.openExternal(url) : null));
   h('shell:showItem', (p) => shell.showItemInFolder(p));
   h('util:contextWindow', (model) => contextWindowFor(model, store.getSettings().contextWindow));
+}
+
+// Branch and change count for the panel. Quiet when the folder is not a git repo.
+function projectInfo(dir) {
+  if (!dir) return { dir: null };
+  const { execFile } = require('child_process');
+  const git = (args) => new Promise((res) => execFile('git', args, { cwd: dir, timeout: 4000, windowsHide: true }, (err, out) => res(err ? null : String(out).trim())));
+  return Promise.all([git(['rev-parse', '--abbrev-ref', 'HEAD']), git(['status', '--porcelain'])]).then(([branch, status]) => ({ dir, branch, changes: status == null ? null : status.split('\n').filter(Boolean).length }));
 }
 
 function rememberProject(dir) {
@@ -508,7 +651,7 @@ function createWindow() {
     ...(SELFTEST && !process.env.K3_SELFTEST_SHOW ? { x: -4000, y: -4000, skipTaskbar: true } : {}),
     backgroundColor: '#0b0b0c',
     title: 'K3 Labs',
-    icon: path.join(RESOURCES, 'icon.png'),
+    icon: path.join(RESOURCES, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: process.platform === 'darwin' ? true : { color: '#0b0b0c', symbolColor: '#a1a1aa', height: 44 },
     show: false,
@@ -530,6 +673,7 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   win.on('closed', () => (win = null));
+  win.webContents.on('zoom-changed', () => browser && browser.applyLayout());
 }
 
 function buildMenu() {
@@ -571,9 +715,10 @@ app.whenReady().then(async () => {
   registerIpc();
   buildMenu();
   createWindow();
+  browser = new BrowserController({ getWin: () => win, emit: send });
   updater.init({ app, emit: send, selftest: SELFTEST });
   syncMcp(store.getSettings().lastProject).catch(() => {});
-  if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app });
+  if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app, browser });
 });
 
 app.on('window-all-closed', () => {

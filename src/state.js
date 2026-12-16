@@ -11,6 +11,7 @@ export function newView(id = null, fields = {}) {
     items,
     agents: { main: { items, current: null } },
     tools: {},
+    retries: {},
     todos: [],
     running: false,
     startedAt: 0,
@@ -154,12 +155,40 @@ export function applyEvent(view, e) {
         view.totalOutput = e.totalOutput;
       }
       break;
+    // One live line per streak of retries: updated in place, removed when a retry works,
+    // left on screen (as an error) only if every retry failed.
+    case 'retry': {
+      if (!view.retries) view.retries = {};
+      let it = view.retries[e.id];
+      if (e.state === 'ok') {
+        if (it) {
+          const list = it.list || ag.items;
+          const idx = list.indexOf(it);
+          if (idx >= 0) list.splice(idx, 1);
+          delete view.retries[e.id];
+        }
+        break;
+      }
+      if (!it) {
+        it = { kind: 'retry', id: e.id, agentId: e.agentId };
+        Object.defineProperty(it, 'list', { value: ag.items, enumerable: false });
+        ag.items.push(it);
+        view.retries[e.id] = it;
+      }
+      Object.assign(it, { state: e.state, error: e.error, attempt: e.attempt, max: e.max, until: e.until || it.until || 0 });
+      break;
+    }
     case 'notice':
       view.items.push({ kind: 'notice', id: uid(), level: e.level || 'info', text: e.text, agentId: e.agentId });
       break;
     case 'injected':
-      for (const it of view.items) if (it.kind === 'user' && it.queued) it.queued = false;
+      for (const it of view.items) if (it.kind === 'user' && it.queued && (!e.ids || !it.queueId || e.ids.includes(it.queueId))) it.queued = false;
       break;
+    case 'btw': {
+      const it = view.items.find((x) => x.kind === 'btw' && x.id === e.id);
+      if (it) Object.assign(it, { state: e.state, text: e.text != null ? e.text : it.text, error: e.error, note: e.note || '' });
+      break;
+    }
     case 'compact_start':
       view.compacting = true;
       break;
@@ -199,7 +228,7 @@ export function applyEvent(view, e) {
 export function viewFromSession(s) {
   const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0 });
   const tools = view.tools;
-  for (const m of s.messages || []) {
+  for (const m of [...(s.archive || []), ...(s.messages || [])]) {
     const blocks = m.content || [];
     if (m.role === 'user') {
       for (const b of blocks) {
@@ -212,6 +241,7 @@ export function viewFromSession(s) {
       const atts = blocks.filter((b) => b.ui === 'attachment' || b.type === 'image' || b.type === 'document');
       const texts = blocks.filter((b) => b.type === 'text' && b.ui !== 'attachment').map((b) => b.text);
       if (texts.length === 1 && /^This session continues from an earlier conversation/.test(texts[0])) {
+        // The work before a compaction is still shown from the archive; the summary card marks the spot.
         view.items.push({ kind: 'compact', id: uid(), summary: texts[0] });
         continue;
       }
