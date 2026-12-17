@@ -77,7 +77,7 @@ export const MODES = [
   { id: 'ask', label: 'Ask before changes', short: 'Ask', icon: ShieldQuestion, desc: 'Reads freely; asks before editing files or running commands.' },
   { id: 'acceptEdits', label: 'Auto-accept edits', short: 'Accept edits', icon: Pencil, desc: 'Edits files in the project without asking; asks before commands.' },
   { id: 'auto', label: 'Full auto', short: 'Full auto', icon: ShieldCheck, desc: 'Never asks. Best for Ultracode and trusted projects.' },
-  { id: 'plan', label: 'Plan only', short: 'Plan', icon: ClipboardList, desc: 'Read-only research; proposes a plan without changing anything.' },
+  { id: 'plan', label: 'Plan only', short: 'Plan', icon: ClipboardList, desc: 'Researches read-only, then asks you to approve its plan before changing anything.' },
 ];
 
 export function ModePicker({ value, onChange }) {

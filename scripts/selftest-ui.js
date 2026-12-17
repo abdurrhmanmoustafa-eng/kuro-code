@@ -75,9 +75,9 @@ function writeSpeechWav(file) {
   console.log(`Running ${packaged ? exe : 'dev build'} - screenshots in ${out}`);
   const child = spawn(exe, args, { env, stdio: 'inherit' });
   const timer = setTimeout(() => {
-    console.error('Self-test timed out after 4 minutes');
+    console.error('Self-test timed out after 7 minutes');
     child.kill();
-  }, 240000);
+  }, 420000);
   const code = await new Promise((r) => child.on('exit', r));
   clearTimeout(timer);
   let res = null;

@@ -4,6 +4,8 @@ const path = require('path');
 const fg = require('fast-glob');
 const { IGNORE_GLOBS, IMAGE_TYPES, resolvePath, isBinary, truncateMiddle, displayPath, statSafe } = require('./util');
 
+const SECRET_NAME = /^(\.env(\..+)?|id_(rsa|ed25519|ecdsa)[^/]*|.+\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|\.npmrc|\.pypirc)$/i;
+const SECRET_OK = /\.env\.(example|sample|template|dist|defaults)$/i;
 const MAX_LINES = 2000;
 const MAX_LINE_LEN = 2000;
 
@@ -55,9 +57,10 @@ const Read = {
     if (ext === '.ipynb') {
       try {
         const nb = JSON.parse(buf.toString('utf8'));
-        const cells = (nb.cells || []).map((c, i) => `# cell ${i + 1} [${c.cell_type}]\n${[].concat(c.source || []).join('')}`);
+        const cells = (nb.cells || []).map((c, i) => notebookCellText(c, i));
         recordRead(ctx, file);
-        return { content: truncateMiddle(cells.join('\n\n'), 60000) };
+        const lang = (nb.metadata && ((nb.metadata.kernelspec && nb.metadata.kernelspec.language) || (nb.metadata.language_info && nb.metadata.language_info.name))) || 'unknown';
+        return { content: truncateMiddle(`Jupyter notebook, ${cells.length} cells, language ${lang}. Edit cells with NotebookEdit using the cell id.\n\n${cells.join('\n\n')}`, 60000) };
       } catch {
         /* fall through to text */
       }
@@ -151,6 +154,217 @@ const Edit = {
       content: `Edited ${file} (${r.count} replacement${r.count === 1 ? '' : 's'})`,
       display: { type: 'diff', file: displayPath(file, ctx.cwd), oldText: cap(old), newText: cap(r.text) },
     };
+  },
+};
+
+const MultiEdit = {
+  name: 'MultiEdit',
+  kind: 'edit',
+  description:
+    'Make several exact-text replacements in one file in one step. The edits apply in order, each to the result of the one before, and either all apply or none do. ' +
+    'Each edit follows the Edit rules (old_string must match exactly and be unique unless replace_all). Read the file first. ' +
+    'To create a new file, give a path that does not exist and a single edit with an empty old_string and the whole content as new_string.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      file_path: { type: 'string', description: 'Path of the file to edit' },
+      edits: {
+        type: 'array',
+        minItems: 1,
+        description: 'Replacements to make, in order',
+        items: {
+          type: 'object',
+          properties: {
+            old_string: { type: 'string', description: 'Exact text to replace' },
+            new_string: { type: 'string', description: 'Replacement text' },
+            replace_all: { type: 'boolean', description: 'Replace every occurrence (default false)' },
+          },
+          required: ['old_string', 'new_string'],
+        },
+      },
+    },
+    required: ['file_path', 'edits'],
+  },
+  summarize: (i, ctx) => `${displayPath(resolvePath(ctx.cwd, i.file_path), ctx.cwd)} (${(i.edits || []).length} edits)`,
+  preview(input, ctx) {
+    const file = resolvePath(ctx.cwd, input.file_path);
+    const old = statSafe(file) ? safeRead(file) : '';
+    const r = applyEdits(old, input.edits, !statSafe(file));
+    return { type: 'diff', file: displayPath(file, ctx.cwd), oldText: old, newText: r.error ? old : r.text };
+  },
+  async run(input, ctx) {
+    const file = resolvePath(ctx.cwd, input.file_path);
+    const exists = !!statSafe(file);
+    if (exists) {
+      const err = checkFreshRead(ctx, file, 'edit');
+      if (err) return { isError: true, content: err };
+    }
+    const old = exists ? safeRead(file) : '';
+    const r = applyEdits(old, input.edits, !exists);
+    if (r.error) return { isError: true, content: r.error };
+    if (!exists) fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, r.text, 'utf8');
+    recordRead(ctx, file);
+    return {
+      content: `${exists ? 'Edited' : 'Created'} ${file} (${r.count} replacement${r.count === 1 ? '' : 's'} from ${input.edits.length} edit${input.edits.length === 1 ? '' : 's'})`,
+      display: { type: 'diff', file: displayPath(file, ctx.cwd), oldText: cap(old), newText: cap(r.text) },
+    };
+  },
+};
+
+// All the edits, in order, or none: the first one that fails names itself and nothing is written.
+function applyEdits(text, edits, creating) {
+  if (!Array.isArray(edits) || !edits.length) return { error: 'edits must be a non-empty list.' };
+  if (creating) {
+    if (edits[0].old_string !== '') return { error: 'The file does not exist. To create it, make the first edit\'s old_string empty and put the whole content in new_string.' };
+    text = String(edits[0].new_string);
+    edits = edits.slice(1);
+  }
+  let count = creating ? 1 : 0;
+  for (let i = 0; i < edits.length; i++) {
+    const r = applyEdit(text, edits[i]);
+    if (r.error) return { error: `Edit ${i + 1 + (creating ? 1 : 0)} of ${edits.length + (creating ? 1 : 0)}: ${r.error} No changes were made.` };
+    text = r.text;
+    count += r.count;
+  }
+  return { text, count };
+}
+
+// --------------------------------------------------------------- notebooks
+function cellSource(c) {
+  return [].concat(c.source || []).join('');
+}
+function cellId(c, i) {
+  return c.id || `cell-${i + 1}`;
+}
+function notebookCellText(c, i) {
+  let out = `<cell id="${cellId(c, i)}" type="${c.cell_type}">\n${cellSource(c)}\n</cell>`;
+  const outs = (c.outputs || []).map((o) => {
+    if (o.output_type === 'stream') return [].concat(o.text || []).join('');
+    if (o.output_type === 'error') return `${o.ename}: ${o.evalue}`;
+    const d = o.data || {};
+    if (d['text/plain']) return [].concat(d['text/plain']).join('');
+    if (Object.keys(d).some((k) => k.startsWith('image/'))) return '[image output]';
+    return '';
+  }).filter(Boolean);
+  if (outs.length) out += `\n<output>\n${truncateMiddle(outs.join('\n'), 4000)}\n</output>`;
+  return out;
+}
+function toSourceLines(text) {
+  const lines = String(text).split(/(?<=\n)/);
+  return lines.length === 1 && lines[0] === '' ? [] : lines;
+}
+function newCellId(nb) {
+  const taken = new Set((nb.cells || []).map((c) => c.id));
+  let id;
+  do id = require('crypto').randomBytes(4).toString('hex');
+  while (taken.has(id));
+  return id;
+}
+
+// Change one cell; returns { nb, oldText, newText, message } or { error }.
+function applyNotebookEdit(nb, input) {
+  const mode = input.edit_mode || 'replace';
+  if (!['replace', 'insert', 'delete'].includes(mode)) return { error: 'edit_mode must be replace, insert or delete.' };
+  const cells = nb.cells || (nb.cells = []);
+  let idx = -1;
+  if (input.cell_id != null && input.cell_id !== '') {
+    const want = String(input.cell_id);
+    idx = cells.findIndex((c, i) => cellId(c, i) === want || c.id === want);
+    if (idx < 0 && /^\d+$/.test(want)) idx = Number(want) - 1;
+    if (idx < 0 || idx >= cells.length) return { error: `No cell with id "${want}". Read the notebook to see the cell ids.` };
+  } else if (mode !== 'insert') return { error: 'cell_id is required to replace or delete a cell.' };
+  const withIds = (nb.nbformat > 4 || (nb.nbformat === 4 && (nb.nbformat_minor || 0) >= 5));
+  if (mode === 'delete') {
+    const [gone] = cells.splice(idx, 1);
+    return { nb, oldText: cellSource(gone), newText: '', message: `Deleted cell ${cellId(gone, idx)}` };
+  }
+  if (input.new_source == null) return { error: 'new_source is required.' };
+  if (mode === 'insert') {
+    const type = input.cell_type || 'code';
+    if (!['code', 'markdown', 'raw'].includes(type)) return { error: 'cell_type must be code, markdown or raw.' };
+    const cell = { cell_type: type, metadata: {}, source: toSourceLines(input.new_source) };
+    if (withIds) cell.id = newCellId(nb);
+    if (type === 'code') Object.assign(cell, { execution_count: null, outputs: [] });
+    const at = idx + 1; // after the named cell, or first when none is named
+    cells.splice(at, 0, cell);
+    return { nb, oldText: '', newText: String(input.new_source), message: `Inserted a ${type} cell ${cellId(cell, at)} at position ${at + 1}` };
+  }
+  const cell = cells[idx];
+  const oldText = cellSource(cell);
+  cell.source = toSourceLines(input.new_source);
+  let note = '';
+  if (input.cell_type && input.cell_type !== cell.cell_type) {
+    cell.cell_type = input.cell_type;
+    if (input.cell_type === 'code') Object.assign(cell, { execution_count: null, outputs: [] });
+    else {
+      delete cell.outputs;
+      delete cell.execution_count;
+    }
+  } else if (cell.cell_type === 'code' && ((cell.outputs && cell.outputs.length) || cell.execution_count != null)) {
+    cell.outputs = [];
+    cell.execution_count = null;
+    note = ' (its old outputs were cleared)';
+  }
+  return { nb, oldText, newText: String(input.new_source), message: `Replaced cell ${cellId(cell, idx)}${note}` };
+}
+
+function writeNotebook(file, nb, original) {
+  // Keep the file's own indentation (Jupyter writes one space) and final newline.
+  const m = /^\{\r?\n([ \t]+)/.exec(original || '');
+  const indent = m ? m[1] : 1;
+  let text = JSON.stringify(nb, null, indent);
+  if (/\r\n/.test(original || '')) text = text.replace(/\n/g, '\r\n');
+  if (!original || /\n$/.test(original)) text += /\r\n/.test(original || '') ? '\r\n' : '\n';
+  fs.writeFileSync(file, text, 'utf8');
+}
+
+const NotebookEdit = {
+  name: 'NotebookEdit',
+  kind: 'edit',
+  description:
+    'Edit a Jupyter notebook (.ipynb) cell: replace its source, insert a new cell after it, or delete it. Read the notebook first to see the cell ids. ' +
+    'To insert at the top, leave out cell_id. Replacing a code cell clears its old outputs.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      notebook_path: { type: 'string', description: 'Path of the .ipynb file' },
+      cell_id: { type: 'string', description: 'Id of the cell to replace or delete, or to insert after (as shown by Read)' },
+      new_source: { type: 'string', description: 'The new source of the cell' },
+      cell_type: { type: 'string', enum: ['code', 'markdown', 'raw'], description: 'Cell type; required for insert, optional for replace' },
+      edit_mode: { type: 'string', enum: ['replace', 'insert', 'delete'], description: 'Default replace' },
+    },
+    required: ['notebook_path'],
+  },
+  summarize: (i, ctx) => `${displayPath(resolvePath(ctx.cwd, i.notebook_path), ctx.cwd)}${i.cell_id ? ` · ${i.cell_id}` : ''}${i.edit_mode && i.edit_mode !== 'replace' ? ` · ${i.edit_mode}` : ''}`,
+  preview(input, ctx) {
+    const file = resolvePath(ctx.cwd, input.notebook_path);
+    try {
+      const r = applyNotebookEdit(JSON.parse(safeRead(file)), input);
+      if (!r.error) return { type: 'diff', file: displayPath(file, ctx.cwd), oldText: r.oldText, newText: r.newText };
+    } catch {
+      /* no preview */
+    }
+    return null;
+  },
+  async run(input, ctx) {
+    const file = resolvePath(ctx.cwd, input.notebook_path);
+    if (path.extname(file).toLowerCase() !== '.ipynb') return { isError: true, content: 'NotebookEdit only edits .ipynb files. Use Edit for other files.' };
+    if (!statSafe(file)) return { isError: true, content: `Notebook does not exist: ${file}` };
+    const err = checkFreshRead(ctx, file, 'edit');
+    if (err) return { isError: true, content: err };
+    const original = safeRead(file);
+    let nb;
+    try {
+      nb = JSON.parse(original);
+    } catch (e) {
+      return { isError: true, content: `${file} is not valid notebook JSON: ${e.message}` };
+    }
+    const r = applyNotebookEdit(nb, input);
+    if (r.error) return { isError: true, content: r.error };
+    writeNotebook(file, r.nb, original);
+    recordRead(ctx, file);
+    return { content: `${r.message} in ${file}`, display: { type: 'diff', file: displayPath(file, ctx.cwd), oldText: cap(r.oldText), newText: cap(r.newText) } };
   },
 };
 
@@ -263,6 +477,16 @@ const Grep = {
       if (input.glob && !input.glob.includes('/')) g = `**/${input.glob}`;
       files = await fg(g, { cwd: base, ignore: IGNORE_GLOBS, dot: true, absolute: true, onlyFiles: true, suppressErrors: true });
     }
+    // Searching a folder never reads credentials files (.env, private keys); name one to search it,
+    // which goes through the approval for secrets files.
+    let skippedSecrets = 0;
+    if (!st.isFile()) {
+      files = files.filter((f) => {
+        const secret = SECRET_NAME.test(path.basename(f)) && !SECRET_OK.test(path.basename(f));
+        if (secret) skippedSecrets++;
+        return !secret;
+      });
+    }
     const mode = input.output_mode || 'files_with_matches';
     const limit = input.head_limit || 200;
     const ctxLines = Math.min(input.context || 0, 10);
@@ -307,10 +531,11 @@ const Grep = {
       total++;
       if (out.length >= limit) break;
     }
-    if (!out.length) return { content: 'No matches found.' };
+    const note = skippedSecrets ? `\n(${skippedSecrets} secrets file${skippedSecrets === 1 ? '' : 's'} such as .env skipped; search one by giving its path)` : '';
+    if (!out.length) return { content: `No matches found.${note}` };
     const shown = out.slice(0, limit);
-    return { content: truncateMiddle(shown.join('\n'), 40000) + (out.length > limit ? `\n... (results limited to ${limit})` : '') };
+    return { content: truncateMiddle(shown.join('\n'), 40000) + (out.length > limit ? `\n... (results limited to ${limit})` : '') + note };
   },
 };
 
-module.exports = { Read, Write, Edit, LS, Glob, Grep, applyEdit };
+module.exports = { Read, Write, Edit, MultiEdit, NotebookEdit, LS, Glob, Grep, applyEdit, applyEdits, applyNotebookEdit };

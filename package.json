@@ -1,7 +1,7 @@
 {
   "name": "k3-labs",
   "productName": "K3 Labs",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "description": "K3 Labs - an AI coding agent for your desktop. Bring your own API key, use any model.",
   "main": "electron/main.js",
   "author": "K3 Labs",
@@ -24,6 +24,7 @@
     "fast-glob": "^3.3.3",
     "kubai-icons-react": "^0.24.1",
     "openai": "^7.74.1",
+    "qrcode": "^1.5.4",
     "turndown": "^7.2.5",
     "yaml": "^2.9.1"
   },
@@ -106,5 +107,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/abdurrhmanmoustafa-eng/k3-labs.git"
+  },
+  "bin": {
+    "k3": "electron/cli.js"
   }
 }

@@ -6,7 +6,7 @@ const path = require('path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function run({ win, store, app, browser }) {
+async function run({ win, store, app, browser, checkSchedules }) {
   const out = process.env.K3_SELFTEST_OUT || path.join(app.getPath('temp'), 'k3-selftest');
   const project = process.env.K3_SELFTEST_PROJECT;
   const mock = process.env.K3_MOCK_URL;
@@ -210,6 +210,279 @@ async function run({ win, store, app, browser }) {
       await click('.pop-item', 'mock-coder');
       await click('.pill-btn[title="Permissions"]');
       await click('.pop-item', 'Full auto');
+    });
+
+await step('plan mode', async () => {
+      await newSession();
+      await click('.pill-btn[title="Permissions"]');
+      await click('.pop-item', 'Plan only');
+      await send('#scenario:planmode add a file');
+      await waitFor(`!!document.querySelector('.plan-card:not(.resolved)')`, 15000, 'the plan card');
+      const card = await js(`document.querySelector('.plan-card').innerText`);
+      await shot('08c-plan-review');
+      check('plan mode blocks changes and shows the plan for approval', /Write plan\.txt/.test(card) && !fs.existsSync(path.join(project, 'plan.txt')), card.slice(0, 200));
+      await click('.plan-card .btn', 'Approve, auto-accept edits');
+      await waitIdle();
+      const s = await state();
+      const pill = await js(`document.querySelector('.pill-btn[title="Permissions"]').innerText`);
+      const written = fs.existsSync(path.join(project, 'plan.txt')) && fs.readFileSync(path.join(project, 'plan.txt'), 'utf8');
+      check('approving the plan leaves plan mode and the agent carries it out', written === 'planned\n' && /PLAN-DONE/.test(s.lastText) && /Accept edits/.test(pill), `${pill} | ${s.lastText}`);
+      fs.rmSync(path.join(project, 'plan.txt'), { force: true });
+      await click('.pill-btn[title="Permissions"]');
+      await click('.pop-item', 'Full auto');
+    });
+
+    await step('stop one tool', async () => {
+      await newSession();
+      await send('#scenario:longcmd');
+      await waitFor(`!!document.querySelector('.tool-stop')`, 15000, 'the stop button on the running command');
+      await shot('08d-stop-tool');
+      const t0 = Date.now();
+      await click('.tool-stop');
+      await waitIdle(20000);
+      const s = await state();
+      await expandWork();
+      const card = await js(`[...document.querySelectorAll('.tool')].map((e) => e.innerText).join(' | ')`);
+      check('stopping one command lets the run carry on', /CANCEL-SEEN/.test(s.lastText) && Date.now() - t0 < 15000 && /stopped/.test(card), `${s.lastText} | ${card.slice(0, 120)}`);
+    });
+
+    await step('resume an interrupted run', async () => {
+      // A session saved mid-run, as if K3 Labs had closed while a command was running.
+      const ss = store.newSession({ projectDir: project, title: 'Interrupted run', provider: 'custom', model: 'mock-coder', effort: 'high', permissionMode: 'auto' });
+      ss.messages = [
+        { role: 'user', content: [{ type: 'text', text: '#scenario:repaired start' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_selftest_crash', name: 'Bash', input: { command: 'echo hi' } }] },
+      ];
+      ss.runState = { running: true, since: Date.now() };
+      store.saveSession(ss);
+      await js(`window.__k3.select(${JSON.stringify(ss.id)})`);
+      await waitFor(`!!document.querySelector('.resume-banner')`, 8000, 'the resume banner');
+      await shot('08e-resume');
+      await click('.resume-banner .btn', 'Resume');
+      await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return v && !v.running && /REPAIRED/.test(v.lastText || ''); })()`, 20000, 'the resumed run');
+      const s = await state();
+      const after = store.loadSession(ss.id);
+      check('an interrupted run offers to resume and continues safely', /RESULT-SEEN/.test(s.lastText) && !after.runState && !(await js(`!!document.querySelector('.resume-banner')`)), s.lastText);
+    });
+
+    await step('permission rules and risk', async () => {
+      // A deny rule added in Settings -> Permissions blocks the command, even in Full auto.
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Permissions');
+      await waitFor(`document.querySelector('.modal-body h2') && document.querySelector('.modal-body h2').textContent === 'Permissions'`, 4000, 'the Permissions tab');
+      await js(`(() => {
+        const card = [...document.querySelectorAll('.modal-body .card')].find((c) => c.innerText.startsWith('Deny'));
+        const input = card.querySelector('input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Bash(node -e:*)');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(100);
+      await js(`[...document.querySelectorAll('.modal-body .card')].find((c) => c.innerText.startsWith('Deny')).querySelector('.btn').click(), true`);
+      await waitFor(`[...document.querySelectorAll('.modal-body .rule-row')].some((r) => r.innerText.includes('Bash(node -e:*)'))`, 4000, 'the saved deny rule');
+      await shot('16c-settings-permissions');
+      await click('.modal-close');
+      await newSession();
+      await send('#scenario:cmds node -e "require(\'fs\').writeFileSync(\'deny-made.txt\', \'x\')"');
+      await waitIdle();
+      let s = await state();
+      check('a deny rule from Settings blocks the command in Full auto', /deny rule Bash\(node -e:\*\)/.test(s.lastText) && !fs.existsSync(path.join(project, 'deny-made.txt')), s.lastText.slice(0, 200));
+      await js(`window.k3.invoke('permissions:set', { deny: [] })`);
+      // A force push asks first even in Full auto, and the card says why.
+      await newSession();
+      await send('#scenario:cmds git push --force origin main');
+      await waitFor(`!!document.querySelector('.approval:not(.resolved) .risk-badge.high')`, 10000, 'the high-risk approval');
+      const why = await js(`document.querySelector('.approval:not(.resolved) .approval-why').innerText`);
+      await shot('16d-high-risk-approval');
+      await click('.approval .btn.danger');
+      await waitIdle();
+      check('high-risk commands ask even in Full auto and say why', /force-push/.test(why), why);
+      const hist = await js(`window.k3.invoke('permissions:history')`);
+      check('permission decisions are recorded in the history', hist.some((h) => h.decision === 'deny' && h.source === 'rule') && hist.some((h) => h.decision === 'deny' && h.source === 'user'), JSON.stringify(hist.slice(0, 3)).slice(0, 200));
+    });
+
+    await step('hooks', async () => {
+      const hookFile = path.join(out, 'selftest-hook.js').replace(/\\/g, '/');
+      fs.writeFileSync(hookFile, "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const i=JSON.parse(s);if(/hook-blocked-marker/.test(i.tool_input.command)){process.stderr.write('SELFTEST HOOK SAYS NO');process.exit(2);}})");
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Hooks');
+      await waitFor(`document.querySelector('.modal-body h2') && document.querySelector('.modal-body h2').textContent === 'Hooks'`, 4000, 'the Hooks tab');
+      const cfg = JSON.stringify({ PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `node "${hookFile}"` }] }] }, null, 2);
+      await js(`(() => {
+        const ta = document.querySelector('.modal-body textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, ${JSON.stringify(cfg)});
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(100);
+      await click('.modal-body .btn.primary', 'Save hooks');
+      await waitFor(`[...document.querySelectorAll('.hook-row')].some((r) => r.innerText.includes('selftest-hook.js'))`, 4000, 'the saved hook in the list');
+      await shot('16e-settings-hooks');
+      await click('.modal-close');
+      await newSession();
+      await send('#scenario:cmds echo hook-blocked-marker');
+      await waitIdle();
+      const s = await state();
+      check('a PreToolUse hook saved in Settings blocks a command and tells the agent why', /SELFTEST HOOK SAYS NO/.test(s.lastText), s.lastText.slice(0, 200));
+      await js(`window.k3.invoke('hooks:setUser', {})`);
+    });
+
+    await step('instructions, context and compact', async () => {
+      // A project instruction file and a subfolder one.
+      fs.writeFileSync(path.join(project, 'CLAUDE.md'), 'Selftest project rules: keep it simple.');
+      fs.mkdirSync(path.join(project, 'web'), { recursive: true });
+      fs.writeFileSync(path.join(project, 'web', 'K3.md'), 'WEB-FOLDER-RULES');
+      fs.writeFileSync(path.join(project, 'web', 'page.txt'), 'page');
+      await newSession();
+      await send('#scenario:tool Read {"file_path": "web/page.txt"}');
+      await waitIdle();
+      let s = await state();
+      check('a subfolder instruction file reaches the agent on first use', /WEB-FOLDER-RULES/.test(s.lastText), s.lastText.slice(0, 160));
+      await click('.panel .link-btn', 'What fills it');
+      await waitFor(`document.querySelectorAll('.ctx-part').length >= 4`, 6000, 'the context breakdown');
+      const parts = await js(`[...document.querySelectorAll('.ctx-part .ctx-label')].map((e) => e.textContent)`);
+      const files = await js(`[...document.querySelectorAll('.ctx-files > div')].map((e) => e.textContent).join(' | ')`);
+      check('the context breakdown lists instruction files, tools and tool results', parts.includes('Instruction files') && parts.some((p) => /^Built-in tools/.test(p)) && parts.includes('Tool results') && /CLAUDE\.md/.test(files), parts.join(', ') + ' / ' + files);
+      await js(`document.querySelector('.ctx-details').scrollIntoView({ block: 'center' }), true`);
+      await shot('16f-context-breakdown');
+      await click('.panel .link-btn', 'Hide breakdown');
+      await send('/compact keep the web folder notes');
+      await waitFor(`!!document.querySelector('.compact-card')`, 10000, 'the compaction card');
+      await js(`document.querySelector('.compact-card').open = true, true`);
+      const sum = await js(`document.querySelector('.compact-card').innerText`);
+      check('/compact passes what to keep to the summary', /FOCUS=keep the web folder notes/.test(sum), sum.slice(0, 200));
+      fs.unlinkSync(path.join(project, 'CLAUDE.md'));
+    });
+
+    await step('always allow lasts the session', async () => {
+      await newSession();
+      await click('.pill-btn[title="Permissions"]');
+      await click('.pop-item', 'Ask before changes');
+      await send('#scenario:cmds git --version');
+      await waitFor(`!!document.querySelector('.approval:not(.resolved)')`, 10000, 'the first approval');
+      const label = await js(`[...document.querySelectorAll('.approval:not(.resolved) .btn')].map((b) => b.innerText).join(' | ')`);
+      await click('.approval:not(.resolved) .btn', 'Always allow');
+      await waitIdle();
+      await send('#scenario:cmds git --version');
+      await waitIdle();
+      const asked = await js(`window.__k3.views.get(window.__k3.active()).items.filter((i) => i.kind === 'approval').length`);
+      check('an "Always allow" choice still applies to the next message in the session', asked === 1, `${asked} approval cards; buttons: ${label}`);
+      await click('.pill-btn[title="Permissions"]');
+      await click('.pop-item', 'Full auto');
+    });
+
+    await step('subagents and background tasks', async () => {
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Subagents');
+      const desc = await js(`document.querySelector('.modal-body .desc').innerText`);
+      check("the Subagents tab names K3 Labs' own agents folder", desc.includes(`${process.env.K3_HOME}\\agents`), desc.slice(0, 300));
+      await click('.modal-body .btn.primary', 'New subagent');
+      const fill = (sel, value) =>
+        js(`(() => {
+          const el = document.querySelector(${JSON.stringify(sel)});
+          const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(value)});
+          el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+          return true;
+        })()`);
+      await fill('.agent-form .field:nth-child(1) input', 'test-runner');
+      await fill('.agent-form .field:nth-child(2) input', 'Runs the tests and reports failures');
+      await click('.agent-form .tag-toggle', 'Read');
+      await click('.agent-form .tag-toggle', 'Bash');
+      await fill('.agent-form .agent-form-row .field:nth-child(2) select', 'light');
+      await fill('.agent-form .agent-form-row .field:nth-child(3) select', 'plan');
+      await fill('.agent-form textarea', 'Run the tests. Do not change files.');
+      await sleep(100);
+      await shot('16g-new-subagent');
+      await click('.agent-form .btn.primary', 'Create subagent');
+      await waitFor(`[...document.querySelectorAll('.modal-body .card-title')].some((e) => e.textContent.includes('test-runner'))`, 4000, 'the new subagent');
+      const card = await js(`[...document.querySelectorAll('.modal-body .card')].find((c) => c.innerText.includes('test-runner')).innerText`);
+      const file = path.join(process.env.K3_HOME, 'agents', 'test-runner.md');
+      const saved = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+      check('a subagent made in Settings is saved in the Claude Code format and listed', /tools: Read, Bash/.test(saved) && /effort: light/.test(saved) && /permissionMode: plan/.test(saved) && /light effort/.test(card) && /read only/.test(card), saved.slice(0, 200) + ' / ' + card);
+      await shot('16h-subagents');
+      await click('.modal-close');
+      // A background task that finishes after the turn: the session wakes up by itself.
+      await newSession();
+      await send('#scenario:bgend go');
+      await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return !!v && /WOKE/.test(v.lastText || ''); })()`, 20000, 'the agent to pick up the finished task');
+      await waitIdle();
+      const s = await state();
+      const row = await js(`[...document.querySelectorAll('.panel .p-item')].map((e) => e.textContent).join(' | ')`);
+      check('a background subagent finishing after the turn wakes the agent with its result', s.lastText === 'WOKE true' && /Slow helper/.test(row) && /background/.test(row), `${s.lastText} / ${row}`);
+      await shot('16i-background-task');
+    });
+
+    await step('changes panel: diff, stage, commit', async () => {
+      const { execFileSync } = require('child_process');
+      const g = (...a) => execFileSync('git', a, { cwd: project, encoding: 'utf8' });
+      g('init', '-q', '-b', 'main');
+      g('config', 'user.email', 'selftest@example.com');
+      g('config', 'user.name', 'Self Test');
+      g('add', '-A');
+      g('commit', '-qm', 'Initial demo');
+      fs.appendFileSync(path.join(project, 'notes.txt'), 'a new line from the self-test\n');
+      fs.writeFileSync(path.join(project, 'feature.txt'), 'feature\n');
+      await newSession();
+      await send('hello');
+      await waitIdle();
+      globalThis.__k3MainSession = await js('window.__k3.active()');
+      await waitFor(`document.querySelectorAll('.git-file').length >= 2`, 12000, 'the changed files');
+      const rows = await js(`[...document.querySelectorAll('.git-file-name')].map((e) => e.textContent)`);
+      check('the Changes section lists changed and new files with their status', rows.some((r) => /^Mnotes\.txt/.test(r)) && rows.some((r) => /^Nfeature\.txt/.test(r)), rows.join(' | '));
+      await click('.git-file-name', 'notes.txt');
+      await waitFor(`!!document.querySelector('.diff-modal .diff-line.add')`, 5000, 'the diff');
+      const added = await js(`[...document.querySelectorAll('.diff-modal .diff-line.add')].map((e) => e.textContent).join(' ')`);
+      check('clicking a file shows its diff against the last commit', added.includes('a new line from the self-test'), added.slice(0, 200));
+      await shot('16j-diff');
+      await click('.diff-modal .modal-close');
+      await js(`(() => { const row = [...document.querySelectorAll('.git-file')].find((e) => e.textContent.includes('feature.txt')); row.querySelector('.icon-btn').click(); return true; })()`);
+      await waitFor(`[...document.querySelectorAll('.git-file.staged')].some((e) => e.textContent.includes('feature.txt'))`, 6000, 'feature.txt staged');
+      await js(`(() => { const el = document.querySelector('.git-msg'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'Add the feature file'); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await sleep(100);
+      const label = await js(`document.querySelector('.git-commit .btn').textContent`);
+      await shot('16k-changes');
+      await click('.git-commit .btn');
+      await waitFor(`/Committed/.test((document.querySelector('.git-note') || {}).textContent || '')`, 8000, 'the commit');
+      const last = g('log', '-1', '--name-only', '--pretty=format:%s').trim().split('\n');
+      const left = g('status', '--porcelain').trim();
+      check('Commit commits only what is staged', label === 'Commit 1 staged' && last[0] === 'Add the feature file' && last.slice(1).join(',') === 'feature.txt' && /notes\.txt/.test(left) && !/feature/.test(left), `${label} / ${last.join(',')} / ${left}`);
+    });
+
+    await step('worktree sessions and code intelligence', async () => {
+      const { execFileSync } = require('child_process');
+      const g = (...a) => execFileSync('git', a, { cwd: project, encoding: 'utf8' });
+      await click('.git-wt .link-btn', 'New session in a worktree');
+      await js(`(() => { const el = document.querySelector('.git-wt-new .input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, 'ui wt'); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await sleep(80);
+      await click('.git-wt-new .btn', 'Create');
+      const wtPath = path.join(project, '.k3labs', 'worktrees', 'ui-wt');
+      await waitFor(`/Worktree of demo-project/.test((document.querySelector('.git-wt-note') || {}).textContent || '')`, 12000, 'the worktree session');
+      const env = await js(`document.querySelector('.panel .p-row.link').textContent`);
+      check('"New session in a worktree" makes a worktree on its own branch and starts a session there', fs.existsSync(path.join(wtPath, 'README.md')) && /k3\/ui-wt/.test(g('branch', '--list', 'k3/ui-wt')) && env.includes('ui-wt') && !/ui-wt|\.k3labs/.test(g('status', '--porcelain')), `${env} / ${g('worktree', 'list')}`);
+      await send('#scenario:cmds git rev-parse --abbrev-ref HEAD');
+      await waitIdle();
+      const v = await state();
+      check('the agent in that session works in the worktree', /k3\/ui-wt/.test(v.lastText || ''), (v.lastText || '').slice(0, 200));
+      await shot('16l-worktree-session');
+      // Back to the main checkout, which lists the worktree and can remove it.
+      await js(`window.__k3.select(${JSON.stringify(globalThis.__k3MainSession)})`);
+      await waitFor(`[...document.querySelectorAll('.git-wt .p-item')].some((e) => e.textContent.includes('k3/ui-wt'))`, 10000, 'the worktree listed in the main session');
+      await js(`(() => { const row = [...document.querySelectorAll('.git-wt .p-item')].find((e) => e.textContent.includes('k3/ui-wt')); row.querySelector('.icon-btn[title^="Remove"]').click(); return true; })()`);
+      await waitFor(`!!document.querySelector('.confirm')`, 4000, 'the confirm dialog');
+      await click('.confirm-actions .btn', 'Remove worktree');
+      await waitFor(`/Removed the worktree/.test((document.querySelector('.git-note') || {}).textContent || '')`, 10000, 'the removal');
+      check('removing a worktree from the panel deletes the folder and keeps the branch', !fs.existsSync(wtPath) && /k3\/ui-wt/.test(g('branch', '--list', 'k3/ui-wt')), g('worktree', 'list'));
+      // Code intelligence card in Settings → General.
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'General');
+      await waitFor(`document.querySelectorAll('.lsp-card .lsp-row').length >= 5`, 8000, 'the language server list');
+      const names = await js(`[...document.querySelectorAll('.lsp-card .lsp-name')].map((e) => e.textContent).join(',')`);
+      check('Settings → General lists the language servers K3 Labs can use', /typescript/.test(names) && /python/.test(names) && /rust/.test(names), names);
+      await js(`document.querySelector('.lsp-card').scrollIntoView()`);
+      await shot('16m-code-intelligence');
+      await click('.modal-close');
+      await newSession();
     });
 
     await step('attachments', async () => {
@@ -441,6 +714,225 @@ async function run({ win, store, app, browser }) {
       await sleep(200);
     });
 
+    // ---------------------------------------------------------------- the phone app's interface
+    const { BrowserWindow, session: esession } = require('electron');
+    const https = require('https');
+    const crypto = require('crypto');
+    let phone = null;
+    let phoneInfo = null;
+    let phoneToken = null;
+    const pjs = (code) => phone.webContents.executeJavaScript(code, true);
+    const pwait = async (code, ms = 15000, label = code) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        try {
+          if (await pjs(code)) return true;
+        } catch {
+          /* page not ready */
+        }
+        await sleep(120);
+      }
+      throw new Error(`Timed out after ${ms}ms waiting on the phone for ${label}`);
+    };
+    const pclick = (selector, text) =>
+      pjs(`(() => {
+        const els = [...document.querySelectorAll(${JSON.stringify(selector)})];
+        const el = ${text ? `els.find((e) => e.textContent.includes(${JSON.stringify(text)}))` : 'els[0]'};
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`).then((ok) => {
+        if (!ok) throw new Error(`Nothing to tap on the phone for ${selector}${text ? ` "${text}"` : ''}`);
+      });
+    const pshot = async (name) => {
+      await sleep(350);
+      const img = await phone.webContents.capturePage();
+      fs.writeFileSync(path.join(out, `${name}.png`), img.toPNG());
+    };
+    const psend = async (text) => {
+      await pjs(`(() => {
+        const ta = document.querySelector('.composer textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, ${JSON.stringify(text)});
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await sleep(150);
+      await pclick('.send-btn:not(.stop)');
+    };
+    const pidle = (ms = 30000) => pwait(`(() => { const v = window.__k3 && window.__k3.views.get(window.__k3.active()); return !!v && !v.running && v.items.length > 1; })()`, ms, 'the run to finish');
+    const pinnedPost = (port, fp, p, body) =>
+      new Promise((resolve, reject) => {
+        const data = Buffer.from(JSON.stringify(body));
+        const r = https.request({ host: '127.0.0.1', port, path: p, method: 'POST', agent: false, rejectUnauthorized: false, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length } }, (res) => {
+          const got = crypto.createHash('sha256').update(res.socket.getPeerCertificate().raw).digest('hex');
+          if (got !== fp) return reject(new Error('the PC certificate did not match the pinned one'));
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
+          return undefined;
+        });
+        r.on('error', reject);
+        r.end(data);
+      });
+
+    await step('phone: turn on and pair', async () => {
+      const port = 47000 + Math.floor(Math.random() * 2000);
+      phoneInfo = await js(`window.k3.invoke('remote:setEnabled', true, ${port})`);
+      check('phone access starts an HTTPS server with its own certificate', phoneInfo.running && phoneInfo.port === port && /^[0-9a-f]{64}$/.test(phoneInfo.fingerprint || ''), JSON.stringify({ running: phoneInfo.running, port: phoneInfo.port, error: phoneInfo.error }));
+      await js(`window.k3.invoke('project:remember', ${JSON.stringify(project)})`);
+      await click('.side-foot button', 'Settings');
+      await click('.modal-nav button', 'Phone');
+      await waitFor(`/Let my phone connect/.test(document.querySelector('.modal').innerText)`, 4000, 'the Phone settings');
+      await click('.modal .btn', 'Pair a phone');
+      await waitFor(`!!document.querySelector('.pair-qr') && document.querySelector('.pair-qr').naturalWidth > 0`, 4000, 'the pairing QR code');
+      const code = await js(`document.querySelector('.pair-code').textContent`);
+      await shot('28-phone-pairing');
+      const r = await pinnedPost(port, phoneInfo.fingerprint, '/api/pair', { code, name: 'Test iPhone', model: 'iPhone' });
+      phoneToken = r.token;
+      await waitFor(`/Test iPhone/.test(document.querySelector('.modal').innerText) && !document.querySelector('.pair-qr')`, 4000, 'the paired phone in the list');
+      await shot('29-phone-paired');
+      check('the QR code pairs a phone once, and the PC lists it', !!phoneToken && r.pcName, code);
+      await click('.modal-close');
+    });
+
+    await step('phone: the interface on a phone screen', async () => {
+      const fpB64 = Buffer.from(phoneInfo.fingerprint, 'hex').toString('base64');
+      const ses = esession.fromPartition('k3-phone-test');
+      ses.setCertificateVerifyProc((req, cb) => cb(req.certificate.fingerprint === `sha256/${fpB64}` ? 0 : -2));
+      phone = new BrowserWindow({ width: 390, height: 844, useContentSize: true, show: false, ...(process.env.K3_SELFTEST_SHOW ? {} : { x: -3000, y: -3000, skipTaskbar: true }), webPreferences: { session: ses, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+      phone.webContents.setUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148');
+      phone.webContents.on('console-message', (e) => {
+        if (e.level === 'error' || e.level === 3) consoleErrors.push(`phone: ${String(e.message).slice(0, 300)}`);
+      });
+      phone.showInactive();
+      await phone.loadURL(`https://127.0.0.1:${phoneInfo.port}/#token=${encodeURIComponent(phoneToken)}`);
+      await pwait(`!!document.querySelector('.app .composer textarea')`, 15000, 'the interface');
+      await pwait(`!document.documentElement.classList.contains('offline')`, 5000, 'the live connection');
+      const st = await pjs(`({ remote: document.documentElement.classList.contains('remote'), mobile: !!document.querySelector('.app.mobile'), drawer: !!document.querySelector('.sidebar:not(.collapsed)'), panel: !!document.querySelector('.panel'), width: innerWidth, text: document.body.innerText.slice(0, 200) })`);
+      await pshot('p01-phone-home');
+      check('the PC interface loads on a phone screen in one column', st.remote && st.mobile && !st.drawer && !st.panel && st.width <= 430, JSON.stringify(st));
+      await pclick('.topbar .icon-btn[title^="Show sidebar"]');
+      await pwait(`!!document.querySelector('.sidebar:not(.collapsed)') && document.querySelectorAll('.session-item').length > 0`, 4000, 'the sessions drawer');
+      const n = await pjs(`document.querySelectorAll('.session-item').length`);
+      await pshot('p02-phone-sessions');
+      check("the PC's sessions slide in as a drawer", n >= 3, `${n} sessions`);
+      await pclick('.scrim');
+    });
+
+    await step('phone: pick a project folder on the PC and code', async () => {
+      await pclick('.crumb-project');
+      await pwait(`[...document.querySelectorAll('.sheet .fp-item')].some((e) => e.textContent.includes('demo-project'))`, 6000, 'the folder list');
+      await pshot('p03-phone-folder-picker');
+      await pclick('.sheet .fp-item', 'demo-project');
+      await pwait(`document.querySelector('.crumb-project').textContent.includes('demo-project')`, 4000, 'the chosen folder');
+      const before = await js(`document.querySelectorAll('.session-item').length`);
+      await pjs(`window.__notes = []; window.k3.on('remote:notify', (n) => window.__notes.push(n)); true`);
+      const f = path.join(project, 'hello.txt');
+      try {
+        fs.unlinkSync(f);
+      } catch {
+        /* not there */
+      }
+      await psend('#scenario:basic make a file');
+      await pidle(30000);
+      const text = await pjs(`document.querySelector('.chat').innerText`);
+      await pshot('p04-phone-run');
+      check('a session started on the phone runs on the PC and streams back', fs.existsSync(f) && /k3-ok/.test(text), text.slice(-160));
+      await waitFor(`document.querySelectorAll('.session-item').length > ${before}`, 5000, 'the new session on the desktop');
+      check('the desktop lists the session the phone started', true);
+      const notes = await pjs(`window.__notes`);
+      check('the phone gets a notification when the run finishes', notes.some((x) => x.kind === 'done' && /k3-ok/.test(x.text)), JSON.stringify(notes).slice(0, 240));
+    });
+
+    await step('phone: messages show on both screens, approvals from the phone', async () => {
+      const id = await pjs(`window.__k3.active()`);
+      await click('.session-item');
+      await waitFor(`window.__k3.active() === ${JSON.stringify(id)}`, 4000, 'the desktop to open the same session');
+      await psend('#scenario:memory sent from the phone');
+      await pidle(20000);
+      await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return v && v.items.some((i) => i.kind === 'user' && /sent from the phone/.test(i.text)) && !v.running; })()`, 6000, 'the message on the desktop');
+      check('a message sent from the phone appears on the desktop too', true);
+      // a fresh session on the phone (the mock model runs one script per session)
+      await pclick('.topbar .icon-btn[title^="Show sidebar"]');
+      await pclick('.sidebar .btn-new');
+      await pwait(`!!document.querySelector('.welcome')`, 4000, 'a new session');
+      await pclick('.pill-btn[title="Permissions"]');
+      await pclick('.pop-item', 'Ask before changes');
+      await pjs(`window.__notes = []; true`);
+      const before = await js(`document.querySelectorAll('.session-item').length`);
+      await psend('#scenario:approve Write a marker file');
+      try {
+        await pwait(`!!document.querySelector('.approval:not(.resolved)')`, 10000, 'the approval card');
+      } catch (e) {
+        await pshot('p05-fail');
+        const dump = await pjs(`JSON.stringify({ text: document.querySelector('.chat').innerText.slice(-600), mode: (document.querySelector('.pill-btn[title="Permissions"]') || {}).textContent, v: (() => { const v = window.__k3.views.get(window.__k3.active()); return v && v.items.slice(-6).map((i) => [i.kind, i.name, i.status, String(i.text || '').slice(0, 80)]); })() })`);
+        throw new Error(e.message + ' ' + dump);
+      }
+      // the desktop opens the session after the request went out: it still gets the card
+      await waitFor(`document.querySelectorAll('.session-item').length > ${before}`, 5000, 'the new session on the desktop');
+      await click('.session-item');
+      await waitFor(`!!document.querySelector('.approval:not(.resolved)')`, 5000, 'the same approval on the desktop');
+      check('a waiting approval shows on any screen that opens the session later', true);
+      await shot('30-desktop-sees-phone-approval');
+      await pshot('p05-phone-approval');
+      const notes = await pjs(`window.__notes`);
+      await pclick('.approval .btn.primary', 'Allow');
+      await pidle(15000);
+      await waitFor(`!document.querySelector('.approval:not(.resolved)')`, 5000, 'the desktop approval to close');
+      const text = await pjs(`document.querySelector('.chat').innerText`);
+      check('approving a step on the phone lets it run (and clears it on the desktop)', /DENIAL-MISSING/.test(text) && fs.existsSync(path.join(project, 'denied.txt')), text.slice(-120));
+      check('the phone gets a notification when the agent waits for approval', notes.some((x) => x.kind === 'approval' && /Bash/.test(x.text)), JSON.stringify(notes).slice(0, 200));
+      try {
+        fs.unlinkSync(path.join(project, 'denied.txt'));
+      } catch {
+        /* gone */
+      }
+      await pclick('.pill-btn[title="Permissions"]');
+      await pclick('.pop-item', 'Full auto');
+    });
+
+    await step('phone: workspace, settings, files and the browser', async () => {
+      await pclick('.topbar .icon-btn[title^="Show workspace panel"]');
+      await pwait(`(() => { const p = document.querySelector('.panel'); return !!p && p.getBoundingClientRect().width >= innerWidth - 1; })()`, 4000, 'the workspace panel');
+      const panel = await pjs(`document.querySelector('.panel').innerText`);
+      await pshot('p06-phone-panel');
+      check('the workspace panel covers the chat on a phone', /Environment/.test(panel) && /demo-project/.test(panel), panel.slice(0, 160));
+      await pclick('.panel-top .icon-btn');
+      await pclick('.topbar .icon-btn[title^="Settings"]');
+      await pwait(`!!document.querySelector('.modal')`, 4000, 'settings');
+      const tabs = await pjs(`[...document.querySelectorAll('.modal-nav button')].map((b) => b.textContent.trim())`);
+      const full = await pjs(`document.querySelector('.modal').getBoundingClientRect().width >= innerWidth - 1`);
+      await pshot('p07-phone-settings');
+      check('settings fill the phone screen, without the PC-only Phone tab', full && tabs.includes('Providers & keys') && !tabs.includes('Phone'), tabs.join(', '));
+      await pclick('.modal-close');
+      await pjs(`window.k3.invoke('shell:openPath', ${JSON.stringify(path.join(project, 'README.md'))})`);
+      await pwait(`!!document.querySelector('.fv-pre')`, 5000, 'the file viewer');
+      const ftext = await pjs(`document.querySelector('.fv-pre').textContent`);
+      await pshot('p08-phone-file');
+      check('opening a file from the phone shows it there', /# Demo project/.test(ftext), ftext.slice(0, 60));
+      await pclick('.sheet .icon-btn[title="Close"]');
+      const shotRes = await pjs(`window.k3.invoke('browser:open').then(() => new Promise((r) => setTimeout(r, 800))).then(() => window.k3.invoke('remote:browserShot'))`);
+      check('the live browser reaches the phone as pictures', shotRes && shotRes.data && shotRes.data.length > 500 && shotRes.width > 300, shotRes ? `${shotRes.width}x${shotRes.height}, ${(shotRes.data || '').length} chars` : 'nothing');
+      // with the desktop panel closed the page has no place on screen: it still has to reach the phone
+      const hadPanel = await js(`!!document.querySelector('.panel')`);
+      if (hadPanel) await click('.panel-top .icon-btn[title^="Hide panel"]');
+      await sleep(400);
+      const hidden = await pjs(`window.k3.invoke('remote:browserShot')`);
+      const ink = hidden && hidden.data ? new Set(Buffer.from(hidden.data, 'base64').subarray(600, 4000)).size : 0;
+      check('the live browser still reaches the phone when the desktop panel is closed', hidden && hidden.width > 300 && ink > 40, hidden ? `${hidden.width}x${hidden.height}, ${ink} distinct bytes` : 'nothing');
+      fs.writeFileSync(path.join(out, 'p09-phone-browser-hidden.jpg'), Buffer.from((hidden && hidden.data) || '', 'base64'));
+      if (hadPanel) await click('.topbar .icon-btn[title^="Show workspace panel"]');
+      const tap = await pjs(`window.k3.invoke('remote:browserTap', 0.5, 0.5).then(() => 'ok', (e) => e.message)`);
+      check('taps on the page are refused until you take control', /Take control/.test(tap), tap);
+      await pjs(`window.k3.invoke('browser:close')`);
+    });
+
+    await step('phone: turn off', async () => {
+      if (phone && !phone.isDestroyed()) phone.destroy();
+      const info = await js(`window.k3.invoke('remote:setEnabled', false)`);
+      check('turning phone access off stops the server', !info.running);
+    });
+
     await step('rename and delete', async () => {
       await js(`window.__confirmCalled = false; window.confirm = () => { window.__confirmCalled = true; return true; }; true`);
       await js(`(() => { const it = [...document.querySelectorAll('.session-item')].find((e) => /Mock Session Title|make a file/.test(e.innerText)); it.querySelector('.s-act[title="Rename"]').click(); return true; })()`);
@@ -469,6 +961,136 @@ async function run({ win, store, app, browser }) {
       const count = await js(`document.querySelectorAll('.session-item').length`);
       check('saved session reloads from disk with its tool calls', true, `${count} sessions in sidebar`);
       await shot('19-reloaded-session');
+    });
+
+    await step('fork a session', async () => {
+      const before = await js(`document.querySelectorAll('.session-item').length`);
+      await js(`(() => { const it = [...document.querySelectorAll('.session-item')].find((e) => e.innerText.includes('Greeting Module Build')); it.querySelector('.s-act[title^="Fork"]').click(); return true; })()`);
+      await waitFor(`[...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Greeting Module Build (fork)')`, 6000, 'the fork in the sidebar');
+      await waitFor(`document.querySelector('.session-item.active') && document.querySelector('.session-item.active').innerText.includes('(fork)')`, 6000, 'the fork to open');
+      await expandWork();
+      await waitFor(`document.querySelectorAll('.tool').length >= 4`, 5000, 'the copied tool calls');
+      const after = await js(`document.querySelectorAll('.session-item').length`);
+      const orig = await js(`[...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Greeting Module Build')`);
+      check('fork copies a session (with its tool calls) into a new one and keeps the original', after === before + 1 && orig, `${before} -> ${after}`);
+      await shot('24-forked-session');
+      await send('FORK-CONTINUES here');
+      await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return !!v && !v.running && v.items.some((i) => i.kind === 'user' && /FORK-CONTINUES/.test(i.text || '')) && v.items[v.items.length - 1].kind !== 'user'; })()`, 30000, 'the fork to answer');
+      await new Promise((r) => setTimeout(r, 500));
+      const forkId = await js(`window.__k3.active()`);
+      const fork = store.loadSession(forkId);
+      const origS = store.listSessions().find((x) => x.title === 'Greeting Module Build');
+      const origMsgs = origS ? store.loadSession(origS.id).messages.length : -1;
+      check('the fork goes on by itself; the original is unchanged', fork && fork.forkedFrom === (origS && origS.id) && fork.messages.length > origMsgs && JSON.stringify(fork.messages).includes('FORK-CONTINUES') && !JSON.stringify(store.loadSession(origS.id).messages).includes('FORK-CONTINUES'), `fork ${fork && fork.messages.length} vs original ${origMsgs}`);
+    });
+
+    await step('scheduled tasks', async () => {
+      await js(`window.confirm = () => true; true`);
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Scheduled tasks');
+      await waitFor(`!!document.querySelector('.modal .btn.primary') && document.querySelector('.modal').innerText.includes('New scheduled task')`, 5000, 'the scheduled tasks page');
+      await click('.modal .btn.primary', 'New scheduled task');
+      await waitFor(`!!document.querySelector('.sched-form')`, 3000, 'the form');
+      const setVal = (sel, val, tag = 'HTMLInputElement') => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(window.${tag}.prototype, 'value').set.call(i, ${JSON.stringify(val)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await setVal('.sched-form .field:nth-of-type(1) .input', 'Nightly check');
+      await setVal('.sched-form .sched-prompt', '#scenario:cmds echo SCHED-RAN', 'HTMLTextAreaElement');
+      await setVal('.sched-form .field:nth-of-type(3) .input', project);
+      await js(`(() => { const s = document.querySelector('.sched-form .select'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '0 9 * * 1-5'); s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      await waitFor(`/Weekdays at 09:00\\. Next:/.test(document.querySelector('.sched-form').innerText)`, 4000, 'the schedule in words');
+      await shot('25-schedule-form');
+      await click('.sched-form .btn.primary', 'Add schedule');
+      await waitFor(`!!document.querySelector('.sched-card')`, 4000, 'the new schedule');
+      const card = await js(`document.querySelector('.sched-card').innerText`);
+      check('a scheduled task is added with its schedule in words and its next run', /Nightly check/.test(card) && /Weekdays at 09:00/.test(card) && /next/.test(card) && /asks first/.test(card), card);
+      await shot('26-schedules');
+      await click('.sched-card .btn', 'Run now');
+      await waitFor(`!document.querySelector('.modal-nav')`, 5000, 'Settings to close');
+      await waitFor(`document.querySelector('.session-item.active') && document.querySelector('.session-item.active').innerText.includes('Nightly check')`, 8000, 'the scheduled session');
+      await waitFor(`/SCHED-RAN/.test((window.__k3.views.get(window.__k3.active()) || {}).lastText || '')`, 30000, 'the scheduled task to finish');
+      const st = await state();
+      check('"Run now" starts the task as a new session in its project', /SCHED-RAN/.test(st.lastText || ''), (st.lastText || '').slice(0, 200));
+      // The schedule itself: make it due, as if 09:00 had just passed, and let the scheduler check.
+      const sched = store.getSettings().schedules[0];
+      const sessionsBefore = store.listSessions().filter((x) => /Nightly check/.test(x.title)).length;
+      store.setSettings({ schedules: [{ ...sched, cron: '* * * * *', lastChecked: Date.now() - 3 * 60000 }] });
+      checkSchedules();
+      await new Promise((r) => setTimeout(r, 600));
+      await waitFor(`[...document.querySelectorAll('.session-item .s-title')].filter((e) => e.textContent.includes('Nightly check')).length >= 2`, 8000, 'the scheduled run in the sidebar');
+      const after = store.getSettings().schedules[0];
+      const sessionsAfter = store.listSessions().filter((x) => /Nightly check/.test(x.title)).length;
+      check('when its time comes the scheduler starts the task once', sessionsAfter === sessionsBefore + 1 && after.lastRun && !after.lastError && after.lastSessionId, JSON.stringify({ sessionsBefore, sessionsAfter, lastError: after.lastError }));
+      checkSchedules();
+      check('it does not start again in the same minute', store.listSessions().filter((x) => /Nightly check/.test(x.title)).length === sessionsAfter);
+      await new Promise((r) => setTimeout(r, 2500));
+      // Pause and delete from Settings.
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Scheduled tasks');
+      await waitFor(`!!document.querySelector('.sched-card')`, 4000, 'the schedule list');
+      await js(`document.querySelector('.sched-card .toggle').click(); true`);
+      await waitFor(`document.querySelector('.sched-card').classList.contains('off')`, 4000, 'the schedule to pause');
+      check('a schedule can be paused', store.getSettings().schedules[0].enabled === false);
+      await js(`document.querySelector('.sched-card .icon-btn[title="Delete schedule"]').click(); true`);
+      await waitFor(`!document.querySelector('.sched-card')`, 4000, 'the schedule to go');
+      check('a schedule can be deleted; its sessions stay', (store.getSettings().schedules || []).length === 0 && store.listSessions().some((x) => /Nightly check/.test(x.title)));
+      await click('.modal-close');
+    });
+
+    await step('OpenTelemetry export and the model check', async () => {
+      const http = require('http');
+      const got = [];
+      const col = http.createServer((req, res) => {
+        let b = '';
+        req.on('data', (d) => (b += d));
+        req.on('end', () => {
+          got.push({ url: req.url, auth: req.headers.authorization, body: b });
+          res.end('{}');
+        });
+      });
+      await new Promise((r) => col.listen(0, '127.0.0.1', r));
+      try {
+        await click('.topbar .icon-btn[title^="Settings"]');
+        await click('.modal-nav button', 'General');
+        await waitFor(`!!document.querySelector('.otel-card')`, 5000, 'the telemetry card');
+        await js(`document.querySelector('.otel-card').scrollIntoView(); document.querySelector('.otel-card .toggle').click(); true`);
+        await waitFor(`!!document.querySelector('.otel-fields')`, 3000, 'the collector fields');
+        const setVal = (sel, val) => js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(val)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+        await setVal('.otel-fields .field:nth-of-type(1) .input', `http://127.0.0.1:${col.address().port}`);
+        await setVal('.otel-fields .field:nth-of-type(2) .input', 'Authorization=Bearer%20selftest');
+        await click('.otel-card .btn', 'Send a test event');
+        await waitFor(`/The collector accepted it/.test(document.querySelector('.otel-card').innerText)`, 8000, 'the test result');
+        check('Settings → General: the OpenTelemetry test event reaches the collector with its headers', got.some((g) => g.url === '/v1/logs' && g.auth === 'Bearer selftest' && g.body.includes('k3.test')), JSON.stringify(got.map((g) => g.url)));
+        await js(`[...document.querySelectorAll('.otel-card .tiny')].find((e) => /accepted/.test(e.innerText)).scrollIntoView({ block: 'center' }); true`);
+        await shot('27-telemetry');
+        await click('.modal-close');
+        // A session's events and metrics go out too (interval 1s for the test).
+        store.setSettings({ telemetry: { ...store.getSettings().telemetry, interval: 1 } });
+        got.length = 0;
+        await newSession();
+        await send('#scenario:cmds echo OTEL');
+        await waitIdle(30000);
+        await waitFor(`true`, 100);
+        const t0 = Date.now();
+        while (Date.now() - t0 < 6000 && !(got.some((g) => g.url === '/v1/metrics') && got.some((g) => g.url === '/v1/logs' && g.body.includes('k3.tool_result')))) await new Promise((r) => setTimeout(r, 200));
+        const all = got.map((g) => g.body).join('\n');
+        check('a session\'s tool calls, tokens and prompts are exported (prompt text left out)', /k3\.tool_result/.test(all) && /k3\.token\.usage/.test(all) && /k3\.user_prompt/.test(all) && !/echo OTEL/.test(all), all.slice(0, 300));
+        store.setSettings({ telemetry: { ...store.getSettings().telemetry, enabled: false } });
+      } finally {
+        col.close();
+      }
+      // The provider check also tests tool calling.
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Providers');
+      await waitFor(`[...document.querySelectorAll('.modal .btn')].some((b) => b.innerText.trim() === 'Test')`, 5000, 'the Test button');
+      await js(`(() => { const b = [...document.querySelectorAll('.modal .btn')].find((x) => x.innerText.trim() === 'Test'); const i = b.parentElement.querySelector('input.input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'mock-coder'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await js(`[...document.querySelectorAll('.modal .btn')].find((x) => x.innerText.trim() === 'Test').click(); true`);
+      await waitFor(`/calls tools|did not call tools|tool calling failed/.test(document.querySelector('.modal').innerText)`, 10000, 'the model check');
+      const txt = await js(`[...document.querySelectorAll('.modal .tiny')].map((e) => e.innerText).find((t) => /Connected in/.test(t)) || ''`);
+      await js(`[...document.querySelectorAll('.modal .tiny')].find((e) => /Connected in/.test(e.innerText)).scrollIntoView({ block: 'center' }); true`);
+      check('Providers → Test checks the connection and whether the model calls tools', /Connected in \d+ms/.test(txt) && /calls tools/.test(txt) && /Context window/.test(txt), txt);
+      const caps = ((store.getSettings().providers.custom || {}).capabilities || {})['mock-coder'];
+      check('the result is remembered for the model', caps && caps.tools === 'yes', JSON.stringify(caps));
+      await shot('28-model-check');
+      await click('.modal-close');
     });
 
     check('no renderer console errors', consoleErrors.length === 0, consoleErrors.join(' | '));

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errMsg } from './api.js';
-import { newView, applyEvent, viewFromSession } from './state.js';
+import { newView, applyEvent, viewFromSession, CLIENT_ID } from './state.js';
+import { FolderPicker, FileViewer } from './components/Remote.jsx';
 import Chat from './components/Chat.jsx';
 import Composer from './components/Composer.jsx';
 import Settings from './components/Settings.jsx';
@@ -19,14 +20,27 @@ const HELP = `### K3 Labs quick guide
 - **Attach** files, images, PDFs or folders with the paperclip, by pasting, or by dropping them on the window.
 - **Voice**: the mic dictates; **Voice** in the top bar starts a hands-free conversation.
 - **While it works**: type to steer it. A queued message has **Send now** and **Delete**. \`/btw <question>\` asks a quick side question and the agent keeps working.
-- **Commands**: \`/clear\` new session · \`/compact\` free up context · \`/init\` write a K3.md for this project · plus your own commands and skills.
+- **Commands**: \`/clear\` new session · \`/fork\` copy this session to try another direction · \`/compact [focus]\` free up context, keeping what you name · \`/init\` write a K3.md for this project · plus your own commands and skills.
 - **Extensions**: skills, plugins and MCP servers live in Settings. Claude Code skills, commands, agents and plugins work too.`;
 
 const INIT_PROMPT =
   'Analyze this project and create a K3.md file at the project root that will guide future AI coding sessions here: how to build, run, test and lint; an architecture overview; key conventions; and gotchas. Keep it concise and specific to this codebase. If a K3.md, CLAUDE.md or AGENTS.md already exists, improve it instead of duplicating it.';
 
 let localSeq = 0;
-const lid = () => `l${++localSeq}`;
+const lid = () => `${CLIENT_ID}-${++localSeq}`;
+
+// The phone layout: one column, with the sessions and the workspace panel as overlays.
+const MOBILE_QUERY = '(max-width: 760px)';
+function useMobile() {
+  const [m, setM] = useState(() => window.matchMedia(MOBILE_QUERY).matches);
+  useEffect(() => {
+    const q = window.matchMedia(MOBILE_QUERY);
+    const on = () => setM(q.matches);
+    q.addEventListener('change', on);
+    return () => q.removeEventListener('change', on);
+  }, []);
+  return m;
+}
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -59,7 +73,13 @@ export default function App() {
   }, []);
   const [toastState, setToastState] = useState(null);
   const [voiceMode, setVoiceMode] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const mobile = useMobile();
+  const mobileRef = useRef(mobile);
+  mobileRef.current = mobile;
+  const [collapsed, setCollapsed] = useState(() => window.matchMedia(MOBILE_QUERY).matches);
+  const [folderPick, setFolderPick] = useState(null);
+  const [viewFile, setViewFile] = useState(null);
+  const fileInput = useRef(null);
   const [ctxWindow, setCtxWindow] = useState(0);
   const [tick, setTick] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -118,14 +138,15 @@ export default function App() {
       setEffort(st.effort);
       setMode(st.permissionMode);
       setProjectDir(st.lastProject || null);
-      setPanelOpen(st.panelOpen !== false);
+      setPanelOpen(window.matchMedia(MOBILE_QUERY).matches ? false : st.panelOpen !== false);
       views.current.set('draft', newView(null));
       setReady(true);
       if (!st.onboarded) {
         if (!prov.some((p) => p.hasKey)) setSettingsTab('providers');
         api.invoke('settings:set', { onboarded: true }).then(setSettings);
       }
-      if (inf.selftest) window.__k3 = { views: views.current, active: () => activeRef.current };
+      // test hooks: the desktop self-test, and the iPhone self-check build
+      if (inf.selftest || (window.__K3_REMOTE && window.__K3_REMOTE.selfcheck)) window.__k3 = { views: views.current, active: () => activeRef.current, select: (id) => selectRef.current(id) };
     })().catch((e) => toast(errMsg(e), true));
     const stop = (e) => e.preventDefault();
     document.addEventListener('dragover', stop);
@@ -160,15 +181,21 @@ export default function App() {
     () =>
       api.on('agent:event', (e) => {
         let v = views.current.get(e.sessionId);
-        if (!v && draftInFlight.current) {
+        if (!v && draftInFlight.current && e.type === 'run_start') {
           v = draftInFlight.current;
           adoptDraft(v, e.sessionId);
         }
-        if (!v) return;
+        if (!v) {
+          // a session started from another window: keep the list (and its running dot) current
+          if (e.type === 'run_start' || e.type === 'run_end') refreshSessions();
+          return;
+        }
         applyEvent(v, e);
         if (e.type === 'run_start' || e.type === 'run_end') refreshSessions();
         if (e.type === 'run_end' && e.sessionId === activeRef.current) setRunEnded((n) => n + 1);
-        if (e.type === 'tool_start' && e.name === 'Browser' && e.sessionId === activeRef.current) setPanelOpen(true);
+        if (e.type === 'tool_start' && e.name === 'Browser' && e.sessionId === activeRef.current && !mobileRef.current) setPanelOpen(true);
+        // approving a plan switches the session out of plan mode
+        if (e.type === 'mode_changed' && e.agentId === 'main' && e.sessionId === activeRef.current) setMode(e.mode);
         bump();
       }),
     [adoptDraft, bump, refreshSessions],
@@ -185,6 +212,7 @@ export default function App() {
         if (v.effort === 'ultracode') u.add(v.id);
       }
     }
+    for (const s of sessions) if (s.running && !views.current.has(s.id)) r.add(s.id);
     return { runningIds: r, ultraIds: u };
   }, [tick, sessions]);
   runningIdsRef.current = runningIds;
@@ -202,6 +230,17 @@ export default function App() {
     },
     [settings, bump],
   );
+
+  const forkSession = useCallback(async (id) => {
+    try {
+      const f = await api.invoke('sessions:fork', id);
+      await refreshSessions();
+      await selectRef.current(f.id);
+      toast(`Forked into "${f.title}". The original is unchanged.`);
+    } catch (e) {
+      toast(errMsg(e), true);
+    }
+  }, []);
 
   const selectSession = useCallback(
     async (id) => {
@@ -269,12 +308,55 @@ export default function App() {
     (open) => {
       setPanelOpen((cur) => {
         const next = typeof open === 'boolean' ? open : !cur;
-        api.invoke('settings:set', { panelOpen: next }).then(setSettings).catch(() => {});
+        // the phone's layout choices are its own
+        if (!api.remote && !mobileRef.current) api.invoke('settings:set', { panelOpen: next }).then(setSettings).catch(() => {});
         return next;
       });
     },
     [],
   );
+
+  // The phone was away (asleep, out of range) for longer than the PC keeps events: reload what it shows.
+  useEffect(
+    () =>
+      api.on('remote:reset', async () => {
+        refreshSessions().catch(() => {});
+        api.invoke('browser:state').then(setBrowser).catch(() => {});
+        const id = activeRef.current;
+        for (const k of [...views.current.keys()]) if (k !== 'draft' && k !== id) views.current.delete(k);
+        if (id) {
+          const s = await api.invoke('sessions:load', id).catch(() => null);
+          if (s) {
+            const v = viewFromSession(s);
+            v.running = !!s.running;
+            views.current.set(id, v);
+          }
+        }
+        bump();
+      }),
+    [refreshSessions, bump],
+  );
+
+  // On the phone the folder dialog and "open file" happen in the app.
+  useEffect(() => {
+    const pick = (e) => setFolderPick(() => e.detail.resolve);
+    const view = (e) => setViewFile(e.detail.path);
+    window.addEventListener('k3:pickfolder', pick);
+    window.addEventListener('k3:viewfile', view);
+    return () => {
+      window.removeEventListener('k3:pickfolder', pick);
+      window.removeEventListener('k3:viewfile', view);
+    };
+  }, []);
+
+  // On the phone, a tapped notification opens its session.
+  const selectRef = useRef(selectSession);
+  selectRef.current = selectSession;
+  useEffect(() => {
+    const open = (e) => e.detail && e.detail.id && selectRef.current(e.detail.id);
+    window.addEventListener('k3:opensession', open);
+    return () => window.removeEventListener('k3:opensession', open);
+  }, []);
 
   // ---------------------------------------------------------------- model / effort / mode
   const changeModel = (p, m) => {
@@ -347,6 +429,10 @@ export default function App() {
     }
   };
   const attachClick = async () => {
+    if (api.remote) {
+      if (fileInput.current) fileInput.current.click();
+      return;
+    }
     const paths = await api.invoke('dialog:openFiles');
     await addPaths(paths || []);
   };
@@ -361,9 +447,11 @@ export default function App() {
       v = newView(null);
       views.current.set('draft', v);
     }
-    const builtin = /^\/(clear|help|compact)\s*$/.exec(text);
+    // /compact can take a focus: /compact keep the API design decisions
+    const builtin = /^\/(clear|help|fork)\s*$/.exec(text) || /^\/(compact)(?:\s+([\s\S]+))?$/.exec(text.trim());
     if (builtin && !atts.length) {
       if (builtin[1] === 'clear') return newSession();
+      if (builtin[1] === 'fork') return activeRef.current ? forkSession(activeRef.current) : toast('Nothing to fork yet.');
       if (builtin[1] === 'help') {
         v.items.push({ kind: 'assistant', id: lid(), text: HELP, thinking: '', streaming: false });
         return bump();
@@ -372,7 +460,7 @@ export default function App() {
       v.compacting = true;
       bump();
       try {
-        await api.invoke('agent:compact', activeRef.current);
+        await api.invoke('agent:compact', activeRef.current, (builtin[2] || '').trim());
       } catch (e) {
         v.compacting = false;
         v.items.push({ kind: 'notice', id: lid(), level: 'error', text: errMsg(e) });
@@ -410,6 +498,8 @@ export default function App() {
     try {
       const r = await api.invoke('agent:send', {
         sessionId: activeRef.current,
+        clientId: CLIENT_ID,
+        display: rawText,
         text: sendText,
         attachments: atts.map((a) => ({ name: a.name, blocks: a.blocks })),
         provider,
@@ -505,6 +595,22 @@ export default function App() {
     [bump],
   );
   const respond = (requestId, response) => api.invoke('agent:respond', requestId, response);
+  const cancelTool = useCallback((toolUseId) => activeRef.current && api.invoke('agent:cancelTool', activeRef.current, toolUseId).catch((e) => toast(errMsg(e), true)), []);
+  const resumeRun = useCallback(
+    async (dismiss) => {
+      const id = activeRef.current;
+      const v = id && views.current.get(id);
+      if (!v) return;
+      try {
+        await api.invoke('agent:resume', id, { dismiss });
+        v.interrupted = false;
+        bump();
+      } catch (e) {
+        toast(errMsg(e), true);
+      }
+    },
+    [bump],
+  );
 
   // ---------------------------------------------------------------- voice
   const voice = useVoice({
@@ -587,21 +693,29 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className={`app ${mobile ? 'mobile' : ''}`}>
+      {mobile && !collapsed && <div className="scrim" onClick={() => setCollapsed(true)} />}
       <Sidebar
         sessions={sessions}
         activeId={activeId}
         runningIds={runningIds}
         ultraIds={ultraIds}
-        onSelect={selectSession}
-        onNew={() => newSession()}
+        onSelect={(id) => {
+          if (mobile) setCollapsed(true);
+          return selectSession(id);
+        }}
+        onNew={() => {
+          if (mobile) setCollapsed(true);
+          newSession();
+        }}
         onDelete={deleteSession}
         onRename={renameSession}
+        onFork={(s) => forkSession(s.id)}
         onSettings={() => setSettingsTab('providers')}
         onPlugins={() => setSettingsTab('plugins')}
         onCollapse={() => setCollapsed(true)}
         collapsed={collapsed}
-        update={update}
+        update={api.remote ? null : update}
         onInstallUpdate={() => api.invoke('update:install')}
       />
       <main
@@ -623,7 +737,7 @@ export default function App() {
       >
         <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} voiceMode={voiceMode} onToggleVoice={toggleVoice} onSettings={() => setSettingsTab('providers')} />
         <div className="chat-wrap">
-          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind}>
+          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind} onCancelTool={cancelTool} onResume={resumeRun}>
             {view.items.length === 0 && (
               <Welcome
                 projectDir={projectDir}
@@ -680,7 +794,10 @@ export default function App() {
         onClose={() => togglePanel(false)}
         projectDir={projectDir}
         onPickFolder={pickFolder}
+        onOpenFolder={(dir) => newSession(dir)}
+        askConfirm={(c) => setConfirm({ ...c, onConfirm: async () => { setConfirm(null); await c.onConfirm(); } })}
         providerName={cur ? cur.name : ''}
+        providerId={provider}
         model={model}
         effort={effort}
         mode={mode}
@@ -694,6 +811,28 @@ export default function App() {
         onOpenUsage={() => setSettingsTab('usage')}
       />
       {confirm && <ConfirmDialog {...confirm} onCancel={() => setConfirm(null)} />}
+      {folderPick && (
+        <FolderPicker
+          onDone={(dir) => {
+            folderPick(dir);
+            setFolderPick(null);
+          }}
+        />
+      )}
+      {viewFile && <FileViewer path={viewFile} onClose={() => setViewFile(null)} />}
+      {api.remote && (
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = [...e.target.files];
+            e.target.value = '';
+            if (files.length) addFiles(files);
+          }}
+        />
+      )}
       {settingsTab && (
         <Settings
           tab={settingsTab}
@@ -711,6 +850,10 @@ export default function App() {
           projectDir={projectDir}
           model={model}
           toast={toast}
+          onOpenSession={(id) => {
+            setSettingsTab(null);
+            refreshSessions().then(() => selectRef.current(id));
+          }}
         />
       )}
       <Toast toast={toastState} />

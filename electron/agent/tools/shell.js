@@ -37,19 +37,53 @@ function detectShell(pref = 'auto') {
   return cachedShell;
 }
 
-function childEnv() {
-  const env = { ...process.env, K3: '1', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat' };
-  for (const k of Object.keys(env)) if (k.startsWith('ELECTRON_')) delete env[k];
-  return env;
+// Secrets in K3 Labs' own environment (provider API keys, tokens, passwords) are kept out of the
+// commands the agent runs, so a command cannot print or send them. settings.shellEnvPassthrough
+// lists names to let through anyway (for example NPM_TOKEN for a publish script).
+const SECRET_ENV = /(^|_)(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?|AUTH)($|_)|^(AWS_SESSION_TOKEN|AZURE_CLIENT_SECRET|GOOGLE_APPLICATION_CREDENTIALS|DATABASE_URL)$/i;
+// The SSH agent socket lets git use keys without exposing them, so pushes over SSH keep working.
+const KEEP_ENV = /^(GIT_ASKPASS|SSH_ASKPASS|SSH_AUTH_SOCK|TOKENIZERS_PARALLELISM|PYTHONDONTWRITEBYTECODE)$/i;
+
+function isSecretEnv(name) {
+  return SECRET_ENV.test(name) && !KEEP_ENV.test(name);
 }
 
-function spawnShell(command, cwd, pref) {
+function childEnv(extra, passthrough) {
+  const env = { ...process.env, K3: '1', GIT_TERMINAL_PROMPT: '0', PAGER: 'cat', GIT_PAGER: 'cat' };
+  const allow = new Set((passthrough || []).map((s) => String(s).toUpperCase()));
+  for (const k of Object.keys(env)) {
+    if (k.startsWith('ELECTRON_')) delete env[k];
+    else if (isSecretEnv(k) && !allow.has(k.toUpperCase())) delete env[k];
+  }
+  return Object.assign(env, extra || {});
+}
+
+function spawnShell(command, cwd, pref, extraEnv, passthrough) {
   const sh = detectShell(pref);
   let args;
   if (sh.kind === 'bash') args = ['-c', command];
   else if (sh.kind === 'cmd') args = ['/d', '/s', '/c', command];
   else args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`];
-  return spawn(sh.path, args, { cwd, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32' });
+  return spawn(sh.path, args, { cwd, env: childEnv(extraEnv, passthrough), windowsHide: true, detached: process.platform !== 'win32' });
+}
+
+// The shell's working folder carries over between Bash calls: the command is followed by a line
+// that prints the folder it ended in, which is read back and taken out of the output.
+const CWD_MARK = '__K3_CWD__';
+function withCwdReport(command, kind) {
+  if (kind === 'bash') return `${command}\n__k3_ec=$?\nprintf '\\n${CWD_MARK}%s\\n' "$(pwd -W 2>/dev/null || pwd)"\nexit $__k3_ec`;
+  if (kind === 'powershell') return `${command}\n$__k3ok = $?; $__k3lec = $LASTEXITCODE\nWrite-Output ("${CWD_MARK}" + (Get-Location).ProviderPath)\nif ($__k3ok) { exit 0 } elseif ($__k3lec) { exit $__k3lec } else { exit 1 }`;
+  return command;
+}
+function takeCwdReport(out) {
+  const i = out.lastIndexOf(CWD_MARK);
+  if (i < 0) return { out, dir: null };
+  const end = out.indexOf('\n', i);
+  const dir = out.slice(i + CWD_MARK.length, end < 0 ? undefined : end).trim();
+  let before = out.slice(0, i);
+  if (before.endsWith('\r\n')) before = before.slice(0, -2);
+  else if (before.endsWith('\n')) before = before.slice(0, -1);
+  return { out: before + (end < 0 ? '' : out.slice(end + 1)), dir: dir ? path.normalize(dir) : null };
 }
 
 function killTree(child) {
@@ -80,7 +114,7 @@ const Bash = {
   get description() {
     return (
       `Run a shell command in the working directory and return its combined stdout/stderr and exit code. The shell is ${shellLabel()}. ` +
-      'Each call starts a fresh shell in the working directory (cd does not persist between calls; chain with &&). Default timeout 2 minutes, max 10. ' +
+      'The shell\'s working folder carries over between calls (after cd, later commands run there); it starts in the project folder. Default timeout 2 minutes, max 10. ' +
       'Set run_in_background for long-running processes such as dev servers or watchers, then read their output with BashOutput and stop them with KillShell. ' +
       'Prefer the Read/Glob/Grep/Edit tools over cat/find/grep/sed for files.'
     );
@@ -98,10 +132,14 @@ const Bash = {
   summarize: (i) => i.command,
   async run(input, ctx) {
     const pref = (ctx.settings && ctx.settings.shell) || 'auto';
+    const pass = ctx.settings && ctx.settings.shellEnvPassthrough;
+    // Where the last command left the shell, if that folder still exists.
+    let dir = (ctx.getShellCwd && ctx.getShellCwd()) || ctx.cwd;
+    if (dir !== ctx.cwd && !fs.existsSync(dir)) dir = ctx.cwd;
     if (input.run_in_background) {
-      const child = spawnShell(input.command, ctx.cwd, pref);
+      const child = spawnShell(input.command, dir, pref, null, pass);
       const id = `shell_${bgSeq++}`;
-      const rec = { id, command: input.command, cwd: ctx.cwd, child, output: '', read: 0, exitCode: null, started: Date.now() };
+      const rec = { id, command: input.command, cwd: dir, child, output: '', read: 0, exitCode: null, started: Date.now() };
       const onData = (d) => {
         rec.output += d.toString('utf8');
         if (rec.output.length > 2_000_000) rec.output = rec.output.slice(-1_000_000);
@@ -118,7 +156,8 @@ const Bash = {
     }
     const timeout = Math.min(Math.max(input.timeout || 120000, 1000), 600000);
     return await new Promise((resolve) => {
-      const child = spawnShell(input.command, ctx.cwd, pref);
+      const kind = detectShell(pref).kind;
+      const child = spawnShell(ctx.setShellCwd ? withCwdReport(input.command, kind) : input.command, dir, pref, null, pass);
       let out = '';
       let timedOut = false;
       const onData = (d) => {
@@ -141,11 +180,17 @@ const Bash = {
       child.on('close', (code) => {
         clearTimeout(timer);
         if (ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
-        let text = truncateMiddle(out.replace(/\r\n/g, '\n').trimEnd(), 30000);
+        const rep = takeCwdReport(out.replace(/\r\n/g, '\n'));
+        let moved = '';
+        if (rep.dir && ctx.setShellCwd && fs.existsSync(rep.dir) && path.resolve(rep.dir).toLowerCase() !== path.resolve(dir).toLowerCase()) {
+          ctx.setShellCwd(rep.dir);
+          moved = `\n[the shell is now in ${rep.dir}]`;
+        }
+        let text = truncateMiddle(rep.out.trimEnd(), 30000);
         if (timedOut) text += `\n[command timed out after ${timeout / 1000}s and was killed]`;
         if (ctx.signal && ctx.signal.aborted) text += '\n[interrupted by user]';
         const footer = code === 0 ? '' : `\n[exit code ${code}]`;
-        resolve({ isError: code !== 0 && !text, content: (text || '(no output)') + footer, exitCode: code });
+        resolve({ isError: code !== 0 && !text, content: (text || '(no output)') + footer + moved, exitCode: code });
       });
     });
   },
@@ -200,4 +245,4 @@ function killBackground(id) {
   return true;
 }
 
-module.exports = { Bash, BashOutput, KillShell, detectShell, killAllBackground, listBackground, killBackground };
+module.exports = { withCwdReport, takeCwdReport, Bash, BashOutput, KillShell, detectShell, killAllBackground, listBackground, killBackground, spawnShell, killTree, childEnv, isSecretEnv };

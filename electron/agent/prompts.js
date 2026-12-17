@@ -4,26 +4,161 @@ const os = require('os');
 const path = require('path');
 
 const MEMORY_FILES = ['K3.md', 'CLAUDE.md', 'AGENTS.md'];
+// Per-folder instruction files, shared with the team, then personal ones (usually git-ignored).
+const FOLDER_FILES = ['K3.md', 'CLAUDE.md', 'AGENTS.md', path.join('.k3labs', 'K3.md'), path.join('.claude', 'CLAUDE.md')];
+const LOCAL_FILES = ['K3.local.md', 'CLAUDE.local.md'];
+const MAX_FILE = 40000;
+const MAX_TOTAL = 120000;
+const MAX_IMPORT_DEPTH = 5;
 
-// Project and user instruction files, in the order they are applied.
-function loadProjectInstructions(cwd, home) {
+function realOrNull(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+// The folders whose instructions apply to cwd: from the repository root (or cwd if it is not in
+// one) down to cwd, never above the home folder.
+function instructionDirs(cwd, home = os.homedir()) {
+  if (!cwd) return [];
+  const chain = [];
+  let dir = path.resolve(cwd);
+  let root = null;
+  const homeR = path.resolve(home);
+  for (let i = 0; i < 40; i++) {
+    chain.push(dir);
+    if (fs.existsSync(path.join(dir, '.git'))) {
+      root = dir;
+      break;
+    }
+    const up = path.dirname(dir);
+    if (up === dir || path.resolve(dir) === homeR) break;
+    dir = up;
+  }
+  return root ? chain.reverse() : [path.resolve(cwd)];
+}
+
+// "@path/to/file.md" lines pull another file in (relative to the file that names it, or ~/...).
+// Not inside code blocks or inline code. Up to five levels deep.
+function expandImports(text, fromFile, home, seen, depth, out) {
+  if (depth >= MAX_IMPORT_DEPTH) return text;
+  let inFence = false;
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+      if (inFence) return line;
+      return line.replace(/(^|\s)@((?:~\/|\.{0,2}\/)?[\w.\-/\\]+\.\w+)(?=\s|$)/g, (m, pre, ref) => {
+        if (/`[^`]*$/.test(line.slice(0, line.indexOf(m)))) return m; // inside inline code
+        const target = ref.startsWith('~/') ? path.join(home, ref.slice(2)) : path.resolve(path.dirname(fromFile), ref);
+        const real = realOrNull(target);
+        if (!real || seen.has(real)) return m;
+        let body;
+        try {
+          if (!fs.statSync(real).isFile()) return m;
+          body = fs.readFileSync(real, 'utf8').trim();
+        } catch {
+          return m;
+        }
+        seen.add(real);
+        out.push(target);
+        if (body.length > MAX_FILE) body = `${body.slice(0, MAX_FILE)}\n[truncated]`;
+        return `${pre}<imported from="${ref}">\n${expandImports(body, target, home, seen, depth + 1, out)}\n</imported>`;
+      });
+    })
+    .join('\n');
+}
+
+/**
+ * Instruction files, lowest priority first (later ones win where they disagree):
+ *   K3 Labs user file (~/.k3labs/K3.md), ~/.claude/CLAUDE.md (with Claude compatibility on),
+ *   then each folder from the repository root down to the project: K3.md, CLAUDE.md, AGENTS.md,
+ *   .k3labs/K3.md, .claude/CLAUDE.md, and the personal K3.local.md / CLAUDE.local.md.
+ * Files can import others with @path. Folders below the project are loaded when the agent first
+ * works in them (see folderInstructions).
+ */
+function loadProjectInstructions(cwd, k3Home, { home = os.homedir(), claudeCompat = true } = {}) {
   const found = [];
   const seen = new Set();
+  let total = 0;
   const add = (file, label) => {
+    const real = realOrNull(file);
+    if (!real || seen.has(real)) return;
+    let text;
     try {
-      const real = fs.realpathSync(file);
-      if (seen.has(real)) return;
-      const text = fs.readFileSync(file, 'utf8').trim();
-      if (!text) return;
-      seen.add(real);
-      found.push({ file, label, text: text.length > 40000 ? text.slice(0, 40000) + '\n[truncated]' : text });
+      if (!fs.statSync(real).isFile()) return;
+      text = fs.readFileSync(real, 'utf8').trim();
     } catch {
-      /* not present */
+      return;
     }
+    if (!text) return;
+    seen.add(real);
+    if (text.length > MAX_FILE) text = `${text.slice(0, MAX_FILE)}\n[truncated]`;
+    const imports = [];
+    text = expandImports(text, file, home, seen, 0, imports);
+    if (total + text.length > MAX_TOTAL) text = `${text.slice(0, Math.max(0, MAX_TOTAL - total))}\n[truncated: instruction files are over ${MAX_TOTAL} characters in all]`;
+    total += text.length;
+    found.push({ file, label, text, imports });
   };
-  if (home) add(path.join(home, 'K3.md'), 'user instructions');
-  if (cwd) for (const f of MEMORY_FILES) add(path.join(cwd, f), 'project instructions');
+  if (k3Home) add(path.join(k3Home, 'K3.md'), 'user instructions');
+  if (claudeCompat) add(path.join(home, '.claude', 'CLAUDE.md'), 'user instructions');
+  const dirs = instructionDirs(cwd, home);
+  dirs.forEach((dir, i) => {
+    const label = i === dirs.length - 1 ? 'project instructions' : 'parent folder instructions';
+    for (const f of FOLDER_FILES) {
+      if (!claudeCompat && f.startsWith('.claude')) continue;
+      add(path.join(dir, f), label);
+    }
+    for (const f of LOCAL_FILES) add(path.join(dir, f), 'personal project instructions');
+  });
   return found;
+}
+
+// Instructions for a folder inside the project that the agent has just started working in:
+// every folder from just below cwd down to the file's own folder that has an instruction file not
+// loaded yet. `loaded` is a Set of real paths, updated here.
+function folderInstructions(filePath, cwd, loaded, { claudeCompat = true, home = os.homedir() } = {}) {
+  if (!filePath || !cwd) return [];
+  const root = path.resolve(cwd);
+  let dir = path.resolve(filePath);
+  try {
+    if (!fs.statSync(dir).isDirectory()) dir = path.dirname(dir);
+  } catch {
+    dir = path.dirname(dir);
+  }
+  const rel = path.relative(root, dir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return [];
+  const chain = [];
+  for (let d = dir; d !== root && d.startsWith(root); d = path.dirname(d)) chain.unshift(d);
+  const out = [];
+  for (const d of chain) {
+    for (const f of [...FOLDER_FILES, ...LOCAL_FILES]) {
+      if (!claudeCompat && f.startsWith('.claude')) continue;
+      const file = path.join(d, f);
+      const real = realOrNull(file);
+      if (!real || loaded.has(real)) continue;
+      let text;
+      try {
+        if (!fs.statSync(real).isFile()) continue;
+        text = fs.readFileSync(real, 'utf8').trim();
+      } catch {
+        continue;
+      }
+      loaded.add(real);
+      if (!text) continue;
+      if (text.length > MAX_FILE) text = `${text.slice(0, MAX_FILE)}\n[truncated]`;
+      out.push({ file, label: 'folder instructions', text: expandImports(text, file, home, loaded, 0, []) });
+    }
+  }
+  return out;
+}
+
+function worktreeLine(cwd) {
+  const wt = require('./git').worktreeInfo(cwd);
+  if (!wt) return [];
+  return [`- Git worktree: this folder is a separate worktree of ${wt.repo}${wt.branch ? ` on branch ${wt.branch}` : ''}. Work and commit here; the main checkout and other worktrees are not yours to change.`];
 }
 
 function isGitRepo(cwd) {
@@ -58,6 +193,7 @@ function buildSystemPrompt(o) {
     `- Platform: ${os.platform()} ${os.release()} (${os.arch()})`,
     `- Shell used by the Bash tool: ${o.shellLabel}`,
     `- Git repository: ${isGitRepo(o.cwd) ? 'yes' : 'no'}`,
+    ...worktreeLine(o.cwd),
     `- Today's date: ${new Date().toISOString().slice(0, 10)}`,
     `- Model: ${o.model} (via ${o.providerName})`,
     '',
@@ -77,7 +213,7 @@ function buildSystemPrompt(o) {
     lines.push(
       '',
       '# Plan mode',
-      'Plan mode is on. You may read and research but must not change files or run commands that modify anything. Investigate, then present a clear step-by-step plan for the user to approve.',
+      'Plan mode is on. You may read and research but must not change files or run commands that modify anything. Investigate first, then call ExitPlanMode with a clear step-by-step plan (the files you will change, the approach, and how you will verify it). Once the user approves it, plan mode ends and you carry the plan out in the same run; if they ask for changes, revise it and call ExitPlanMode again.',
     );
   }
 
@@ -100,6 +236,7 @@ function buildSystemPrompt(o) {
   if (o.instructions && o.instructions.length) {
     lines.push('', '# Instructions from the user and project', 'Follow these instructions. They take precedence over the defaults above.');
     for (const ins of o.instructions) lines.push('', `<instructions source="${ins.file}" kind="${ins.label}">`, ins.text, '</instructions>');
+    lines.push('', 'Folders inside the project can have their own instruction files; they are shown to you when you first read or edit a file there.');
   }
   return lines.join('\n');
 }
@@ -107,7 +244,7 @@ function buildSystemPrompt(o) {
 const COMPACT_SYSTEM =
   'You summarize software engineering sessions so another engineer (or AI agent) can continue the work seamlessly. Be precise and complete; keep file paths, function names, commands, errors and decisions. Do not invent anything.';
 
-function compactPrompt(transcript) {
+function compactPrompt(transcript, focus) {
   return `Below is the transcript of a coding session between a user and an AI coding agent, with long tool outputs shortened.
 
 <transcript>
@@ -120,7 +257,7 @@ Write a detailed handoff summary with these sections:
 3. Files and code - every file examined, created or modified, with what changed and why; include short snippets where they matter.
 4. Errors and fixes - problems hit and how they were resolved, plus any user feedback.
 5. Current state - exactly what was being worked on right before this summary.
-6. Remaining work - pending tasks and the concrete next step.`;
+6. Remaining work - pending tasks and the concrete next step.${focus ? `\n\nThe user asked this summary to focus on: ${focus}` : ''}`;
 }
 
-module.exports = { buildSystemPrompt, loadProjectInstructions, COMPACT_SYSTEM, compactPrompt };
+module.exports = { buildSystemPrompt, loadProjectInstructions, folderInstructions, instructionDirs, COMPACT_SYSTEM, compactPrompt };

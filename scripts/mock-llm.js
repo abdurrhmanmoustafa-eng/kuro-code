@@ -23,6 +23,17 @@ function countImages(messages) {
   return n;
 }
 
+function allToolResultTexts(messages, api) {
+  const out = [];
+  for (const m of messages) {
+    if (api === 'openai' && m.role === 'tool') out.push(String(m.content));
+    if (api === 'anthropic' && m.role === 'user' && Array.isArray(m.content)) {
+      for (const b of m.content) if (b.type === 'tool_result') out.push(typeof b.content === 'string' ? b.content : (b.content || []).map((x) => x.text || '').join('\n'));
+    }
+  }
+  return out;
+}
+
 function lastToolResultText(messages, api) {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
@@ -116,6 +127,166 @@ function script(scenario, step, ctx) {
         { tools: [call('Browser', { action: 'ask_user', message: 'Please sign in to the test site, then hand the browser back.' })] },
         { text: `Browser check: ${/CLICKED:hello k3/.test(ctx.lastResult) ? 'BROWSE-OK' : 'BROWSE-MISSING'} ${/handed the browser back/.test(ctx.lastResult) ? 'HANDBACK-OK' : 'HANDBACK-MISSING'}` },
       ][step];
+    case 'planmode':
+      return [
+        { tools: [call('Write', { file_path: 'plan.txt', content: 'too early\n' })] }, // blocked: plan mode
+        { tools: [call('ExitPlanMode', { plan: '1. Write plan.txt\n2. Check it' })] },
+        { tools: [call('Write', { file_path: 'plan.txt', content: 'planned\n' })] },
+        { text: `PLAN-DONE ${ctx.lastResult.includes('approved') ? '' : ''}` },
+      ][step];
+    case 'planreject':
+      return [{ tools: [call('ExitPlanMode', { plan: 'A first plan' })] }, { text: ctx.lastResult.includes('not approved') ? `PLAN-REVISE ${ctx.lastResult.includes('use tabs') ? 'FEEDBACK-SEEN' : ''}` : 'PLAN-WRONG' }][step];
+    case 'loop':
+      // the same read, forever
+      return { tools: [call('Read', { file_path: 'same.txt' })] };
+    case 'opentodo':
+      return [
+        { tools: [call('TodoWrite', { todos: [{ content: 'Write it', status: 'completed' }, { content: 'Test it', status: 'pending' }] })] },
+        { text: 'All done, I think.' },
+        { tools: [call('TodoWrite', { todos: [{ content: 'Write it', status: 'completed' }, { content: 'Test it', status: 'completed' }] })] },
+        { text: `TODO-FINISHED ${/todo list still has open items/.test(JSON.stringify(ctx.messages || '')) ? 'NUDGED' : ''}` },
+      ][step];
+    case 'longcmd':
+      return [
+        { tools: [call('Bash', { command: 'node -e "setTimeout(() => {}, 30000)"', description: 'Wait a long time' })] },
+        { text: `AFTER-CANCEL ${ctx.lastResult.includes('stopped this Bash call') ? 'CANCEL-SEEN' : 'CANCEL-MISSING'}` },
+      ][step];
+    case 'cmds': {
+      // "#scenario:cmds a ;; b": run each command in its own turn, then report every result
+      const cmds = ctx.first.replace(/^[\s\S]*?#scenario:cmds\s*/, '').split(' ;; ');
+      if (step < cmds.length) return { tools: [call('Bash', { command: cmds[step] })] };
+      return { text: `RESULTS:\n${ctx.allResults.join('\n---\n')}` };
+    }
+    case 'tool': {
+      // "#scenario:tool Name {json}": one call, then report the result
+      const m = /^#scenario:tool\s+(\S+)\s+([\s\S]*)$/.exec(ctx.first);
+      if (step === 0) return { tools: [call(m[1], JSON.parse(m[2]))] };
+      return { text: `RESULT: ${ctx.lastResult}` };
+    }
+    case 'stophook':
+      return [{ text: 'first answer' }, { text: `SECOND ${/\[Stop hook\] keep going please/.test(JSON.stringify(ctx.messages)) ? 'STOP-HOOK-SEEN' : ''}` }][step] || { text: 'third' };
+    case 'echoctx':
+      return { text: `CTX: ${JSON.stringify(ctx.messages).includes('HOOK-CONTEXT-MARKER') ? 'SEEN' : 'MISSING'} ${JSON.stringify(ctx.messages).includes('SESSION-START-MARKER') ? 'START-SEEN' : 'START-MISSING'}` };
+    case 'keepstate': {
+      // Before compaction: a todo, a new file, a read, then filler until the context fills.
+      if (!ctx.compacted) {
+        return [
+          { tools: [call('TodoWrite', { todos: [{ content: 'Fix greeting', status: 'in_progress', activeForm: 'Fixing greeting' }] }), call('Write', { file_path: 'kept.txt', content: 'hello world\n' })] },
+          { tools: [call('Read', { file_path: 'kept.txt' })] },
+          { tools: [call('LS', {})] },
+          { tools: [call('LS', {})] },
+          { tools: [call('LS', {})] },
+        ][step];
+      }
+      // After: edit the file straight away (no Read), then report what the summary carried.
+      if (step === 0) return { tools: [call('Edit', { file_path: 'kept.txt', old_string: 'hello', new_string: 'goodbye' }), call('TodoWrite', { todos: [{ content: 'Fix greeting', status: 'completed', activeForm: 'Fixing greeting' }] })] };
+      const f = ctx.first;
+      return { text: `KEEP files=${/Files changed in this session so far:[\s\S]*kept\.txt/.test(f)} todo=${f.includes('[in_progress] Fix greeting')} content=${f.includes('hello world')} edit=${/Edited [^"]*kept\.txt/.test(JSON.stringify(ctx.allResults))}` };
+    }
+    // ---- batch 4: subagent tasks
+    case 'bgnotice':
+      return [
+        { tools: [call('Task', { description: 'Quick helper', prompt: '#scenario:childquick go', run_in_background: true })] },
+        { tools: [call('Bash', { command: 'node -e "setTimeout(()=>{},900)"' })] },
+        { text: `NOTICE ${/task-notification[\s\S]*QUICK-RESULT/.test(JSON.stringify(ctx.messages))}` },
+      ][step];
+    case 'bgend':
+      return [{ tools: [call('Task', { description: 'Slow helper', prompt: '#scenario:childslow go', run_in_background: true })] }, { text: 'STARTED' }, { text: `WOKE ${/task-notification[\s\S]*SLOW-RESULT/.test(JSON.stringify(ctx.messages))}` }][step];
+    case 'bgwait': {
+      const id = (/task-\d+/.exec([].concat(ctx.allResults).join('\n')) || [])[0];
+      return [
+        { tools: [call('Task', { description: 'Slow helper', prompt: '#scenario:childslow go', run_in_background: true })] },
+        { tools: [call('TaskOutput', { task_id: id, timeout_ms: 20000 })] },
+        { text: `OUT ${ctx.lastResult.includes('SLOW-RESULT')} ${ctx.lastResult.includes(': completed')}` },
+      ][step];
+    }
+    case 'bgstop': {
+      const id = (/task-\d+/.exec([].concat(ctx.allResults).join('\n')) || [])[0];
+      return [
+        { tools: [call('Task', { description: 'Long helper', prompt: '#scenario:childlong go', run_in_background: true })] },
+        { tools: [call('TaskStop', { task_id: id })] },
+        { text: `STOP ${ctx.lastResult}` },
+      ][step];
+    }
+    case 'sendmsg': {
+      const id = (/subagent (task-\d+)/.exec([].concat(ctx.allResults).join('\n')) || [])[1];
+      return [
+        { tools: [call('Task', { description: 'Echo helper', prompt: '#scenario:childecho first question' })] },
+        { tools: [call('SendMessage', { to: id, message: 'second question' })] },
+        { tools: [call('TaskOutput', { task_id: id, timeout_ms: 20000 })] },
+        { text: `SEND ${ctx.lastResult.includes('ECHO2 saw:true')}` },
+      ][step];
+    }
+    case 'shareedit':
+      return [
+        { tools: [call('Write', { file_path: 'shared.txt', content: 'one\n' })] },
+        { tools: [call('Task', { description: 'Edit helper', prompt: '#scenario:childedit go' })] },
+        { text: `SHARE ${ctx.lastResult}` },
+      ][step];
+    case 'defagent':
+      return [{ tools: [call('Task', { description: 'Restricted helper', prompt: '#scenario:childquick go', subagent_type: 'restricted' })] }, { text: 'DEF-DONE' }][step];
+    case 'childquick':
+      return [{ text: 'QUICK-RESULT' }][step];
+    case 'childslow':
+      return [{ tools: [call('Bash', { command: 'node -e "setTimeout(()=>{},500)"' })] }, { text: 'SLOW-RESULT' }][step];
+    case 'childlong':
+      return [{ tools: [call('Bash', { command: 'node -e "setTimeout(()=>{},20000)"' })] }, { text: 'LONG-DONE' }][step];
+    case 'childecho':
+      return [{ text: 'ECHO1' }, { text: `ECHO2 saw:${JSON.stringify(ctx.messages).includes('second question')}` }][step];
+    case 'childedit':
+      return [
+        { tools: [call('Read', { file_path: 'shared.txt' })] },
+        { tools: [call('Edit', { file_path: 'shared.txt', old_string: 'one', new_string: 'two' })] },
+        { text: `CHILD-SAW-NOTE ${/main agent also changed this file/.test(ctx.lastResult)}` },
+      ][step];
+    case 'cdpersist':
+      return [
+        { tools: [call('Bash', { command: 'mkdir -p sub/deeper && cd sub' })] },
+        { tools: [call('Bash', { command: 'cd deeper && pwd' })] },
+        { tools: [call('Bash', { command: 'pwd' })] },
+        { text: `CWD ${ctx.lastResult.trim()}` },
+      ][step];
+    case 'multiedit':
+      return [
+        { tools: [call('Write', { file_path: 'm.txt', content: 'alpha\nbeta\ngamma\n' })] },
+        { tools: [call('MultiEdit', { file_path: 'm.txt', edits: [{ old_string: 'alpha', new_string: 'ALPHA' }, { old_string: 'beta', new_string: 'BETA' }] })] },
+        { tools: [call('MultiEdit', { file_path: 'm.txt', edits: [{ old_string: 'ALPHA', new_string: 'x' }, { old_string: 'missing', new_string: 'y' }] })] },
+        { tools: [call('MultiEdit', { file_path: 'new/made.txt', edits: [{ old_string: '', new_string: 'one two' }, { old_string: 'two', new_string: 'three' }] })] },
+        { text: `ME ${ctx.allResults.join(' | ')}` },
+      ][step];
+    case 'notebook': {
+      const nb = { cells: [{ cell_type: 'code', id: 'c1', metadata: {}, source: ['print(1)\n'], execution_count: 3, outputs: [{ output_type: 'stream', name: 'stdout', text: ['1\n'] }] }, { cell_type: 'markdown', id: 'c2', metadata: {}, source: ['# Old'] }], metadata: { kernelspec: { language: 'python' } }, nbformat: 4, nbformat_minor: 5 };
+      return [
+        { tools: [call('Write', { file_path: 'nb.ipynb', content: JSON.stringify(nb, null, 1) + '\n' })] },
+        { tools: [call('Read', { file_path: 'nb.ipynb' })] },
+        { tools: [call('NotebookEdit', { notebook_path: 'nb.ipynb', cell_id: 'c1', new_source: 'print(2)\nprint(3)' })] },
+        { tools: [call('NotebookEdit', { notebook_path: 'nb.ipynb', cell_id: 'c1', edit_mode: 'insert', cell_type: 'markdown', new_source: '## Inserted' })] },
+        { tools: [call('NotebookEdit', { notebook_path: 'nb.ipynb', cell_id: 'c2', edit_mode: 'delete' })] },
+        { tools: [call('NotebookEdit', { notebook_path: 'nb.ipynb', cell_id: 'nope', new_source: 'x' })] },
+        { text: `NB ${ctx.allResults.join(' | ')}` },
+      ][step];
+    }
+    case 'lspedit':
+      return [
+        { tools: [call('Write', { file_path: 'code.mock', content: 'def helper\ncall helper\n' })] },
+        { tools: [call('LSP', { operation: 'goToDefinition', file_path: 'code.mock', line: 2, symbol: 'helper' })] },
+        { tools: [call('Edit', { file_path: 'code.mock', old_string: 'call helper', new_string: 'call helper BAD' })] },
+        { text: `LSP ${ctx.allResults.join(' | ')} TOOLS ${JSON.stringify(ctx.sys).includes('LSP') ? 'y' : 'n'}` },
+      ][step];
+    case 'wtiso':
+      return [
+        { tools: [call('Task', { description: 'Isolated writer', prompt: '#scenario:childwt go', isolation: 'worktree' })] },
+        { tools: [call('Task', { description: 'Isolated reader', prompt: '#scenario:childquick go', isolation: 'worktree' })] },
+        { text: `WT ${ctx.allResults.join(' || ')}` },
+      ][step];
+    case 'childwt':
+      return [
+        { tools: [call('Write', { file_path: 'wt-file.txt', content: 'from the worktree\n' })] },
+        { tools: [call('Bash', { command: 'git add -A && git commit -qm "worktree work" && pwd' })] },
+        { text: `CHILD-WT ${ctx.lastResult.trim()}` },
+      ][step];
+    case 'repaired':
+      return [{ text: 'first' }, { text: `REPAIRED ${ctx.lastResult.includes('did not finish') ? 'RESULT-SEEN' : 'RESULT-MISSING'}` }][step];
     default:
       return [{ text: `Hello! I am a mock model. You said: ${ctx.first.slice(0, 80)}` }][step] || { text: 'Done.' };
   }
@@ -126,7 +297,8 @@ function plan(body, api) {
   const sys = api === 'anthropic' ? JSON.stringify(body.system || '') : String((messages[0] && messages[0].content) || '');
   if (/summarize software engineering sessions/.test(sys)) {
     const tag = (/#scenario:(\w+)/.exec(JSON.stringify(messages)) || [])[0] || '';
-    return { text: `SUMMARY-MARKER: the user asked for things (${tag}); work is in progress.` };
+    const focus = (/The user asked this summary to focus on: ([^"\\]*)/.exec(JSON.stringify(messages)) || [])[1];
+    return { text: `SUMMARY-MARKER: the user asked for things (${tag}); work is in progress.${focus ? ` FOCUS=${focus}` : ''}` };
   }
   if (/answer a quick side question/.test(sys)) {
     const t = JSON.stringify(messages);
@@ -136,10 +308,12 @@ function plan(body, api) {
     const t = JSON.stringify(messages);
     return { text: /showcase/.test(t) ? 'Greeting Module Build' : /browse/.test(t) ? 'Browser Form Check' : 'Mock Session Title' };
   }
+  // The model health check's tool probe: answered with the call, unless the model is 'mock-notools'.
+  if (/You are testing tool calling/.test(sys)) return body.model === 'mock-notools' ? { text: 'I cannot use tools.' } : { tools: [call('report_number', { n: 7 })] };
   const first = firstUserText(messages.filter((m) => m.role !== 'system'), api);
   const scenario = (/#scenario:(\w+)/.exec(first) || [])[1] || 'default';
   const step = messages.filter((m) => m.role === 'assistant').length;
-  const ctx = { sys, host: body.__host, first, lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
+  const ctx = { sys, host: body.__host, first, messages, allResults: allToolResultTexts(messages, api), lastResult: lastToolResultText(messages, api) || '', images: countImages(messages), compacted: /compacted to save context/.test(first) };
   return script(scenario, scenario === 'compact' && ctx.compacted ? 2 : step, ctx) || { text: 'Done (script exhausted).' };
 }
 

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import {
-  Brain, Coins, Pencil, PanelRightClose, Folder, GitBranch, Cpu, Gauge, ShieldCheck, ListTodo, Bot, SquareTerminal, Square, Compass, ArrowLeft, ArrowRight, RotateCw, Hand, Expand, Shrink, X, FileText, FilePlus, FileDiff, ChevronDown, ChevronRight, LoaderCircle, Sparkles,
+  Brain, Coins, Pencil, PanelRightClose, Folder, Cpu, Gauge, ShieldCheck, ListTodo, Bot, SquareTerminal, Square, Compass, ArrowLeft, ArrowRight, RotateCw, Hand, Expand, Shrink, X, FileText, FilePlus, FileDiff, ChevronDown, ChevronRight, LoaderCircle, Sparkles,
 } from '../icons.js';
 import { TodoLine } from './Chat.jsx';
+import ChangesSection from './GitPanel.jsx';
+import { RemoteBrowser } from './Remote.jsx';
 
 const base = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : '');
 const k = (n) => (n >= 1000000 ? `${(n / 1000000).toFixed(n >= 10000000 ? 0 : 1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n || 0));
@@ -28,6 +30,50 @@ function CostRow({ view, onOpenUsage }) {
       <span className="p-dim tabular">{money(t || 0)} today</span>
       {view.unpricedModel && <span className="p-dim" title={`No price set for ${view.unpricedModel}. Set one in Settings → Usage.`}>*</span>}
     </button>
+  );
+}
+
+// What fills the context: system prompt, instruction files, tools, conversation, tool results.
+function ContextDetails({ view, projectDir, providerId, model, effort, mode }) {
+  const [rep, setRep] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .invoke('context:inspect', { sessionId: view.id, projectDir, provider: providerId, model, effort, mode })
+      .then((r) => live && (setRep(r), setErr(null)))
+      .catch((e) => live && setErr(e.message));
+    return () => (live = false);
+  }, [view.id, projectDir, providerId, model, mode, view.contextTokens, view.memoryTick]);
+  if (err) return <div className="p-dim small">{err}</div>;
+  if (!rep) return <div className="p-dim small">Measuring…</div>;
+  const max = Math.max(1, ...rep.parts.map((p) => p.tokens));
+  const short = (f) => f.replace(/\\/g, '/').split('/').slice(-2).join('/');
+  return (
+    <div className="ctx-details">
+      {rep.parts
+        .filter((p) => p.tokens > 0)
+        .map((p) => (
+          <div key={p.id} className="ctx-part" title={`about ${p.tokens.toLocaleString()} tokens`}>
+            <span className="ctx-label">{p.label}</span>
+            <span className="ctx-mini">
+              <span style={{ width: `${Math.max(2, (p.tokens / max) * 100)}%` }} />
+            </span>
+            <span className="p-dim tabular">{k(p.tokens)}</span>
+          </div>
+        ))}
+      {rep.instructionFiles.length > 0 && (
+        <div className="ctx-files">
+          {rep.instructionFiles.map((f) => (
+            <div key={f.file} className="p-dim small" title={f.file + (f.imports.length ? `\nimports: ${f.imports.join(', ')}` : '')}>
+              {short(f.file)} · {f.label}
+              {f.imports.length ? ` · +${f.imports.length} imported` : ''}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="p-dim small">Estimates. Type /compact, optionally with what to keep, to free up space.</div>
+    </div>
   );
 }
 
@@ -114,6 +160,11 @@ function Section({ id, title, right, children, defaultOpen = true }) {
 // Tells the main process where to draw the live browser: the rectangle of this element, kept in sync
 // as the window, panels or layout move.
 export function BrowserSlot({ active, className }) {
+  if (api.remote) return <RemoteBrowser active={active} className={className} />;
+  return <LocalBrowserSlot active={active} className={className} />;
+}
+
+function LocalBrowserSlot({ active, className }) {
   const ref = useRef(null);
   useEffect(() => {
     if (!active) return undefined;
@@ -241,9 +292,9 @@ export function BrowserStatus({ state }) {
   return null;
 }
 
-export default function Panel({ view, open, onClose, projectDir, onPickFolder, providerName, model, effort, mode, contextWindow, browser, browserExpanded, onExpandBrowser, onCloseBrowser, browserHidden, onOpenFile, onOpenUsage }) {
+export default function Panel({ view, open, onClose, projectDir, onPickFolder, onOpenFolder, askConfirm, providerName, providerId, model, effort, mode, contextWindow, browser, browserExpanded, onExpandBrowser, onCloseBrowser, browserHidden, onOpenFile, onOpenUsage }) {
+  const [ctxOpen, setCtxOpen] = useState(false);
   const [shells, setShells] = useState([]);
-  const [proj, setProj] = useState(null);
   const [, setTick] = useState(0);
   const running = !!view.running;
 
@@ -257,10 +308,6 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
     }, 1500);
     return () => clearInterval(t);
   }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    api.invoke('project:info', projectDir).then(setProj).catch(() => setProj(null));
-  }, [open, projectDir, running]);
 
   const tools = Object.values(view.tools || {});
   const subagents = tools.filter((t) => t.subagent).reverse();
@@ -268,9 +315,10 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
   const outputs = useMemo(() => {
     const m = new Map();
     for (const t of tools) {
-      if ((t.name === 'Write' || t.name === 'Edit') && t.input && t.input.file_path && t.status === 'done') {
-        const prev = m.get(t.input.file_path);
-        m.set(t.input.file_path, { path: t.input.file_path, created: prev ? prev.created : t.name === 'Write', edits: (prev ? prev.edits : 0) + 1 });
+      const fp = t.input && (t.input.file_path || t.input.notebook_path);
+      if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(t.name) && fp && t.status === 'done') {
+        const prev = m.get(fp);
+        m.set(fp, { path: fp, created: prev ? prev.created : t.name === 'Write', edits: (prev ? prev.edits : 0) + 1 });
       }
     }
     return [...m.values()].reverse();
@@ -298,12 +346,6 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
           <button className="p-row link" onClick={onPickFolder} title={projectDir || 'Choose a project folder'}>
             <Folder size={14} /> <span className="ellip">{projectDir ? base(projectDir) : 'Choose folder…'}</span>
           </button>
-          {proj && proj.branch && (
-            <div className="p-row" title="Git branch">
-              <GitBranch size={14} /> <span className="ellip">{proj.branch}</span>
-              {proj.changes != null && <span className="p-dim">{proj.changes ? `${proj.changes} changed` : 'clean'}</span>}
-            </div>
-          )}
           <div className="p-row" title={providerName}>
             <Cpu size={14} /> <span className="ellip">{view.running && view.activeModel && view.activeModel !== model ? `${view.activeModel} (backup)` : model || 'No model'}</span>
             <span className="p-dim">{providerName}</span>
@@ -315,6 +357,8 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
             <ShieldCheck size={14} /> {MODE[mode] || mode}
           </div>
         </Section>
+
+        <ChangesSection Section={Section} projectDir={projectDir} running={running} onOpenFolder={onOpenFolder} askConfirm={askConfirm} />
 
         <Section id="ctx" title="Context" right={<span className="p-dim tabular">{ctxMax ? `${pct}%` : ''}</span>}>
           <div className="ctx-bar">
@@ -329,6 +373,10 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
             </div>
           )}
           <CostRow view={view} onOpenUsage={onOpenUsage} />
+          <button className="link-btn small" onClick={() => setCtxOpen((o) => !o)}>
+            {ctxOpen ? 'Hide breakdown' : 'What fills it'}
+          </button>
+          {ctxOpen && <ContextDetails view={view} projectDir={projectDir} providerId={providerId} model={model} effort={effort} mode={mode} />}
         </Section>
 
         <MemorySection projectDir={projectDir} tick={view.memoryTick} />
@@ -364,11 +412,18 @@ export default function Panel({ view, open, onClose, projectDir, onPickFolder, p
               <div className="grow">
                 <div className="ellip">{t.subagent.description}</div>
                 <div className="p-dim small">
-                  {t.subagent.type} · {t.subagent.status === 'running' ? 'working' : t.subagent.status === 'end' || t.subagent.status === 'complete' ? 'done' : t.subagent.status}
+                  {t.subagent.type}
+                  {t.subagent.background ? ' · background' : ''} · {t.subagent.status === 'running' ? 'working' : t.subagent.status === 'end' || t.subagent.status === 'complete' ? 'done' : t.subagent.status}
                   {t.subagent.turns ? ` · ${t.subagent.turns} turns` : ''}
                 </div>
               </div>
-              {t.subagent.status === 'running' && <LoaderCircle size={13} className="spin p-dim" />}
+              {t.subagent.status === 'running' && t.subagent.background && t.subagent.taskId ? (
+                <button className="icon-btn sm" title="Stop this subagent" onClick={() => api.invoke('agent:stopTask', view.id, t.subagent.taskId)}>
+                  <Square size={13} />
+                </button>
+              ) : (
+                t.subagent.status === 'running' && <LoaderCircle size={13} className="spin p-dim" />
+              )}
             </div>
           ))}
           {liveCmds.map((t) => (

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, TriangleAlert, AudioLines, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ChevronDown, Puzzle, Search, SquarePen,
+  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, TriangleAlert, AudioLines, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ChevronDown, Puzzle, Search, SquarePen, GitFork,
 } from '../icons.js';
 import Logo, { Wordmark } from './Logo.jsx';
 
@@ -14,7 +14,7 @@ function when(ts) {
   return `${Math.floor(d / 86400000)}d`;
 }
 
-export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onSettings, onPlugins, onCollapse, collapsed, update, onInstallUpdate }) {
+export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onFork, onSettings, onPlugins, onCollapse, collapsed, update, onInstallUpdate }) {
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState(null);
   const groups = useMemo(() => {
@@ -79,6 +79,18 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
                   >
                     <Pencil size={13} />
                   </button>
+                  {onFork && (
+                    <button
+                      className="s-act"
+                      title="Fork: copy this session to try another direction"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFork(s);
+                      }}
+                    >
+                      <GitFork size={13} />
+                    </button>
+                  )}
                   <button
                     className="s-act s-del"
                     title="Delete session"

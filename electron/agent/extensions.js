@@ -118,8 +118,22 @@ class Extensions {
       commands: listMd(path.join(dir, 'commands')).length,
       agents: listMd(path.join(dir, 'agents')).length,
       mcpServers: Object.keys(this.pluginMcpConfig(p)).length,
+      hooks: this.pluginHookFile(p) ? 1 : 0,
     };
     return p;
+  }
+
+  // A plugin's hooks live in hooks/hooks.json, or wherever its manifest's "hooks" points.
+  pluginHookFile(p) {
+    const rel = typeof p.manifest.hooks === 'string' ? p.manifest.hooks.replace(/\$\{CLAUDE_PLUGIN_ROOT\}[\\/]?/g, '') : path.join('hooks', 'hooks.json');
+    const f = path.resolve(p.dir, rel);
+    return f.startsWith(path.resolve(p.dir)) && fs.existsSync(f) ? f : null;
+  }
+
+  pluginHookFiles() {
+    return this.enabledPlugins()
+      .map((p) => ({ name: p.name, root: p.dir, file: this.pluginHookFile(p) }))
+      .filter((x) => x.file);
   }
 
   plugins() {
@@ -301,12 +315,65 @@ class Extensions {
         const { data, body } = parseFrontmatter(readText(f) || '');
         const base = String(data.name || path.basename(f, '.md'));
         const name = r.plugin ? `${r.plugin}:${base}` : base;
-        let tools = data.tools;
-        if (typeof tools === 'string') tools = tools.split(',').map((t) => t.trim()).filter(Boolean);
-        if (!out.has(name)) out.set(name, { name, description: String(data.description || ''), tools: Array.isArray(tools) && tools.length ? tools : null, model: data.model || null, prompt: body, source: r.source, file: f });
+        const list = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map((t) => String(t).trim()).filter(Boolean);
+        const tools = list(data.tools);
+        const disallowed = list(data.disallowedTools);
+        const mode = String(data.permissionMode || '').trim();
+        if (!out.has(name)) {
+          out.set(name, {
+            name,
+            description: String(data.description || ''),
+            tools: tools.length ? tools : null,
+            disallowedTools: disallowed.length ? disallowed : null,
+            model: data.model ? String(data.model) : null,
+            effort: data.effort ? String(data.effort) : null,
+            // bypassPermissions (Claude Code) is the same as Full auto here.
+            permissionMode: { default: 'ask', ask: 'ask', acceptEdits: 'acceptEdits', plan: 'plan', auto: 'auto', bypassPermissions: 'auto' }[mode] || null,
+            maxTurns: Number(data.maxTurns) > 0 ? Math.floor(Number(data.maxTurns)) : null,
+            isolation: String(data.isolation || '').trim() === 'worktree' ? 'worktree' : null,
+            prompt: body,
+            source: r.source,
+            scope: r.plugin ? 'plugin' : r.source.startsWith('project') ? 'project' : 'user',
+            editable: !r.plugin,
+            file: f,
+          });
+        }
       }
     }
     return [...out.values()];
+  }
+
+  // A subagent definition as a Markdown file, in the Claude Code format, for the user or the project.
+  agentDirs(cwd) {
+    const dirs = [path.join(this.home, 'agents'), path.join(os.homedir(), '.claude', 'agents')];
+    if (cwd) dirs.push(path.join(cwd, '.k3labs', 'agents'), path.join(cwd, '.claude', 'agents'));
+    return dirs;
+  }
+
+  saveAgent(spec, cwd) {
+    const name = String(spec.name || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,48}$/.test(name)) throw new Error('Use lowercase letters, digits and dashes for the name, such as test-runner.');
+    if (BUILTIN_AGENTS.some((a) => a.name === name)) throw new Error(`"${name}" is a built-in subagent; pick another name.`);
+    const description = String(spec.description || '').trim();
+    if (!description) throw new Error('Add a description: it tells the agent when to use this subagent.');
+    const dir = spec.scope === 'project' && cwd ? path.join(cwd, '.k3labs', 'agents') : path.join(this.home, 'agents');
+    const file = path.join(dir, `${name}.md`);
+    if (fs.existsSync(file) && !spec.overwrite) throw new Error(`A subagent named "${name}" already exists there.`);
+    const fm = { name, description };
+    const tools = (Array.isArray(spec.tools) ? spec.tools : String(spec.tools || '').split(',')).map((t) => String(t).trim()).filter(Boolean);
+    if (tools.length) fm.tools = tools.join(', ');
+    for (const k of ['model', 'effort', 'permissionMode']) if (spec[k] && String(spec[k]).trim()) fm[k] = String(spec[k]).trim();
+    if (Number(spec.maxTurns) > 0) fm.maxTurns = Math.floor(Number(spec.maxTurns));
+    if (spec.isolation === 'worktree') fm.isolation = 'worktree';
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, `---\n${YAML.stringify(fm).trim()}\n---\n\n${String(spec.prompt || '').trim()}\n`);
+    return file;
+  }
+
+  // Only definition files in the agents folders K3 Labs reads, never anything else.
+  isAgentFile(file, cwd) {
+    const abs = path.resolve(String(file || ''));
+    return abs.toLowerCase().endsWith('.md') && this.agentDirs(cwd).some((d) => path.dirname(abs).toLowerCase() === path.resolve(d).toLowerCase());
   }
 
   findAgent(name, cwd) {

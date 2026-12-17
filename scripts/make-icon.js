@@ -1,6 +1,7 @@
 'use strict';
 // Renders the K3 Labs app icon to resources/icon.png (1024px): a white ensō on a near-black tile.
 // Run with: npx electron scripts/make-icon.js [--preview out.png]
+//   --ios: also the iPhone app icon, ios/Icon.png (full-bleed: iOS rounds the corners itself)
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -20,6 +21,74 @@ const tile = (s) =>
   `<rect x="4.5" y="4.5" width="91" height="91" rx="21.5" fill="none" stroke="#2a2a2d" stroke-width="1"/>` +
   `<g transform="translate(50 50) scale(0.6) translate(-50 -50)"><path d="${ensoPath()}" fill="#f4f4f5" fill-rule="evenodd"/></g>` +
   `</svg>`;
+
+// iPhone icons are square and opaque; iOS cuts the rounded corners. The mark sits a little larger
+// than on the desktop tile, which already has its own margin.
+const iosTile = (s) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 100 100">` +
+  `<rect width="100" height="100" fill="#0d0d0e"/>` +
+  `<g transform="translate(50 50) scale(0.68) translate(-50 -50)"><path d="${ensoPath()}" fill="#f4f4f5" fill-rule="evenodd"/></g>` +
+  `</svg>`;
+
+// A PNG without an alpha channel (colour type 2), as iOS wants for app icons.
+function rgbPng(rgba, w, h) {
+  const zlib = require('zlib');
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = rgba[i];
+      raw[o + 1] = rgba[i + 1];
+      raw[o + 2] = rgba[i + 2];
+    }
+  }
+  const crcTable = [];
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+async function renderRgba(win, svg, s) {
+  const b64 = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = ${s}; c.height = ${s};
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, ${s}, ${s});
+      const d = g.getImageData(0, 0, ${s}, ${s}).data;
+      let bin = '';
+      for (let i = 0; i < d.length; i += 0x8000) bin += String.fromCharCode.apply(null, d.subarray(i, i + 0x8000));
+      resolve(btoa(bin));
+    };
+    img.onerror = () => reject(new Error('svg failed to load'));
+    img.src = 'data:image/svg+xml;base64,' + ${JSON.stringify('')}.concat(${JSON.stringify('__SVG__')});
+  })`.replace('__SVG__', Buffer.from(svg).toString('base64')));
+  return Buffer.from(b64, 'base64');
+}
 
 async function render(win, svg, w, h) {
   return win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
@@ -78,6 +147,11 @@ app.whenReady().then(async () => {
     const b64 = await render(win, strip, W, 300);
     fs.writeFileSync(process.argv[previewAt + 1], Buffer.from(b64, 'base64'));
     console.log(`wrote ${process.argv[previewAt + 1]}`);
+  } else if (process.argv.includes('--ios')) {
+    const rgba = await renderRgba(win, iosTile(SIZE), SIZE);
+    const out = path.join(__dirname, '..', 'ios', 'Icon.png');
+    fs.writeFileSync(out, rgbPng(rgba, SIZE, SIZE));
+    console.log(`wrote ${out}`);
   } else {
     const b64 = await render(win, tile(SIZE), SIZE, SIZE);
     const out = path.join(__dirname, '..', 'resources', 'icon.png');

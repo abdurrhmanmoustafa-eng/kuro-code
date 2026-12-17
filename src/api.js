@@ -6,6 +6,7 @@ export const api = {
   on: (channel, cb) => bridge.on(channel, cb),
   pathForFile: (file) => bridge.pathForFile(file),
   platform: bridge ? bridge.platform : 'win32',
+  remote: !!(bridge && bridge.remote), // running in the iPhone app, talking to the PC over the network
 };
 
 export function errMsg(e) {

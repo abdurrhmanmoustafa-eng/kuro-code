@@ -4,6 +4,9 @@
 let seq = 0;
 const uid = () => `i${++seq}`;
 
+// Tells this window's own messages apart from ones sent from the desktop or a phone.
+export const CLIENT_ID = Math.random().toString(36).slice(2, 10);
+
 export function newView(id = null, fields = {}) {
   const items = [];
   return {
@@ -127,7 +130,7 @@ export function applyEvent(view, e) {
     case 'tool_end': {
       const t = view.tools[e.id];
       if (t) {
-        t.status = e.denied ? 'denied' : e.isError ? 'error' : 'done';
+        t.status = e.cancelled ? 'cancelled' : e.denied ? 'denied' : e.isError ? 'error' : 'done';
         t.output = e.output;
         t.display = e.display;
         t.ms = Date.now() - t.startedAt;
@@ -139,9 +142,15 @@ export function applyEvent(view, e) {
       const items = [];
       if (t) {
         t.children = items;
-        t.subagent = { description: e.description, type: e.subagentType, model: e.model, effort: e.effort, status: 'running' };
+        t.subagent = { description: e.description, type: e.subagentType, model: e.model, effort: e.effort, mode: e.mode, status: 'running', background: !!e.background, taskId: e.taskId, worktree: e.worktree || null };
       }
-      view.agents[e.childId] = { items, current: null };
+      view.agents[e.childId] = { items, current: null, background: !!e.background };
+      if (e.background) (view.bgAgents || (view.bgAgents = new Set())).add(e.childId);
+      break;
+    }
+    case 'diagnostics': {
+      const t = view.tools[e.id];
+      if (t) t.diagnostics = { errors: e.errors, warnings: e.warnings };
       break;
     }
     case 'subagent_end': {
@@ -149,13 +158,19 @@ export function applyEvent(view, e) {
         if (t.subagent && view.agents[e.childId] && t.children === view.agents[e.childId].items) {
           t.subagent.status = e.stopReason;
           t.subagent.turns = e.turns;
+          if (e.error) t.subagent.error = e.error;
         }
       }
       break;
     }
     case 'approval_request':
       if (view.tools[e.toolUseId]) view.tools[e.toolUseId].waiting = true;
-      view.items.push({ kind: 'approval', id: e.requestId, requestId: e.requestId, toolName: e.toolName, summary: e.summary, input: e.input, preview: e.preview, agentLabel: e.agentId !== 'main' ? e.agentLabel : null, resolved: false });
+      view.items.push({ kind: e.kind === 'plan' ? 'plan' : 'approval', id: e.requestId, requestId: e.requestId, toolUseId: e.toolUseId, toolName: e.toolName, summary: e.summary, input: e.input, preview: e.preview, risk: e.risk || null, reason: e.reason || null, suggestion: e.suggestion === undefined ? e.toolName : e.suggestion, agentId: e.agentId, agentLabel: e.agentId !== 'main' ? e.agentLabel : null, resolved: false });
+      break;
+    case 'mode_changed':
+      if (e.agentId === 'main') view.mode = e.mode;
+      break;
+    case 'plan_review':
       break;
     case 'ask_request':
       view.items.push({ kind: 'ask', id: e.requestId, requestId: e.requestId, question: e.question, options: e.options || [], resolved: false });
@@ -206,6 +221,11 @@ export function applyEvent(view, e) {
     case 'notice':
       view.items.push({ kind: 'notice', id: uid(), level: e.level || 'info', text: e.text, agentId: e.agentId });
       break;
+    case 'user_echo':
+      // a message sent from another window (the desktop or a phone) showing this session
+      if (e.clientId && e.clientId === CLIENT_ID) break;
+      view.items.push({ kind: 'user', id: uid(), text: e.text || '', attachments: e.attachments || [], queued: !!e.queued, queueId: e.queueId || undefined });
+      break;
     case 'injected':
       for (const it of view.items) if (it.kind === 'user' && it.queued && (!e.ids || !it.queueId || e.ids.includes(it.queueId))) it.queued = false;
       break;
@@ -226,6 +246,7 @@ export function applyEvent(view, e) {
       break;
     case 'run_end':
       view.running = false;
+      view.interrupted = false;
       view.lastStop = e.stopReason;
       view.compacting = false;
       if (e.stopReason === 'aborted') view.items.push({ kind: 'notice', id: uid(), level: 'warn', text: 'Stopped.' });
@@ -233,8 +254,12 @@ export function applyEvent(view, e) {
         if (a.current) a.current.streaming = false;
         a.current = null;
       }
-      for (const t of Object.values(view.tools)) if (t.status === 'running') t.status = 'error';
-      for (const it of view.items) if ((it.kind === 'approval' || it.kind === 'ask') && !it.resolved) it.resolved = true;
+      {
+        // Work of background subagents goes on after the turn ends.
+        const bg = (id) => !!id && !!view.bgAgents && [...view.bgAgents].some((b) => id === b || id.startsWith(`${b}>`));
+        for (const t of Object.values(view.tools)) if (t.status === 'running' && !bg(t.agentId)) t.status = 'error';
+        for (const it of view.items) if ((it.kind === 'approval' || it.kind === 'ask' || it.kind === 'plan') && !it.resolved && !bg(it.agentId)) it.resolved = true;
+      }
       if (typeof e.contextTokens === 'number') view.contextTokens = e.contextTokens;
       view.runSummary = { stopReason: e.stopReason, elapsed: e.elapsed, usage: e.usage };
       for (let i = view.items.length - 1; i >= 0; i--) {
@@ -251,7 +276,7 @@ export function applyEvent(view, e) {
 
 // Rebuild display items from saved session messages.
 export function viewFromSession(s) {
-  const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0, sessionCost: s.cost || 0 });
+  const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0, sessionCost: s.cost || 0, interrupted: !!s.interrupted });
   const tools = view.tools;
   for (const m of [...(s.archive || []), ...(s.messages || [])]) {
     const blocks = m.content || [];
@@ -259,8 +284,10 @@ export function viewFromSession(s) {
       for (const b of blocks) {
         if (b.type === 'tool_result' && tools[b.toolUseId]) {
           const t = tools[b.toolUseId];
-          t.status = b.isError ? (/denied/.test(textOf(b.content)) ? 'denied' : 'error') : 'done';
+          t.status = b.isError ? (/stopped this .* call before it finished/.test(textOf(b.content)) ? 'cancelled' : /denied/.test(textOf(b.content)) ? 'denied' : 'error') : 'done';
           t.output = textOf(b.content).slice(0, 6000);
+          const plan = t.name === 'ExitPlanMode' && view.items.find((x) => x.kind === 'plan' && x.toolUseId === b.toolUseId);
+          if (plan) plan.response = { decision: /approved the plan/.test(textOf(b.content)) ? 'allow' : 'deny' };
         }
       }
       const atts = blocks.filter((b) => b.ui === 'attachment' || b.type === 'image' || b.type === 'document');
@@ -270,7 +297,8 @@ export function viewFromSession(s) {
         view.items.push({ kind: 'compact', id: uid(), summary: texts[0] });
         continue;
       }
-      const shown = texts.map((t) => t.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1')).filter((t) => !/^\[Ultracode\]|^Your last response was cut off/.test(t));
+      if (texts.some((t) => /^\[K3 Labs\] The previous run in this session was interrupted/.test(t))) view.items.push({ kind: 'notice', id: uid(), level: 'info', text: 'Resumed the interrupted run.' });
+      const shown = texts.map((t) => t.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1')).filter((t) => !/^\[Ultracode\]|^\[K3 Labs\]|^Your last response was cut off/.test(t));
       if (shown.length || atts.length) view.items.push({ kind: 'user', id: uid(), text: shown.join('\n\n'), attachments: attachmentsFromBlocks(atts), turnId: m.turnId });
     } else {
       const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');
@@ -278,14 +306,17 @@ export function viewFromSession(s) {
       if (text.trim() || thinking.trim()) view.items.push({ kind: 'assistant', id: uid(), agentId: 'main', text, thinking, streaming: false });
       for (const b of blocks) {
         if (b.type !== 'tool_use') continue;
-        const t = { kind: 'tool', id: b.id, agentId: 'main', name: b.name, input: b.input, summary: summarizeInput(b.name, b.input), status: 'done', output: '' };
+        const t = { kind: 'tool', id: b.id, agentId: 'main', name: b.name, input: b.input, summary: summarizeInput(b.name, b.input), status: s.running ? 'running' : 'done', output: '' };
         view.items.push(t);
         tools[b.id] = t;
         if (b.name === 'TaskComplete') view.items.push({ kind: 'complete', id: uid(), summary: b.input && b.input.summary });
+        if (b.name === 'ExitPlanMode') view.items.push({ kind: 'plan', id: uid(), toolUseId: b.id, input: b.input, resolved: true, response: null });
       }
       if (text.trim()) view.lastText = text;
     }
   }
+  // a running session can be waiting on you: show those cards so this screen can answer them
+  for (const e of s.pendingRequests || []) applyEvent(view, { sessionId: s.id, ...e });
   return view;
 }
 

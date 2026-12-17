@@ -1,0 +1,59 @@
+# K3 Labs in CI: review each pull request with the `k3` command and post the review as a comment.
+#
+# Copy this file to .github/workflows/k3-review.yml in your repository, then add a repository
+# secret with your model provider's API key (here ANTHROPIC_API_KEY; for another provider set
+# its variable, e.g. OPENAI_API_KEY, and change --provider and --model).
+#
+# The agent runs read-only (plan mode): it can read the code and run read-only commands, but it
+# cannot edit files or run anything that changes the checkout. Widen that with --allowedTools only
+# for commands you trust, e.g. --allowedTools "Bash(npm test:*)".
+name: K3 Labs review
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The `k3` command is the K3 Labs engine without the window. Installing from the repository
+      # skips the desktop app's development packages (Electron, the UI build tools).
+      - name: Install K3 Labs
+        run: npm install --global --omit=dev github:abdurrhmanmoustafa-eng/k3-labs
+
+      - name: Review the change
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          # Optional: send usage metrics to your OpenTelemetry collector.
+          # K3_ENABLE_TELEMETRY: '1'
+          # OTEL_EXPORTER_OTLP_ENDPOINT: https://otel.example.com
+        run: |
+          git diff "$BASE"...HEAD > /tmp/change.diff
+          k3 -p "Review this pull request. The diff is in /tmp/change.diff; read the changed files for context. List real problems first (bugs, security, missing tests), each with the file and line, then smaller suggestions. Be brief; say so if it looks good." \
+            --provider anthropic \
+            --model claude-sonnet-5-5 \
+            --permission-mode plan \
+            --max-turns 40 \
+            --no-save \
+            --output-format json > /tmp/review.json
+          node -e "const r=require('/tmp/review.json'); if (r.isError) { console.error(r.error || 'The review failed'); process.exit(1) } require('fs').writeFileSync('/tmp/review.md', '### K3 Labs review\n\n' + r.result + '\n\n<sub>' + r.turns + ' turns, ' + Math.round(r.durationMs/1000) + 's' + (r.costUsd != null ? ', about $' + r.costUsd.toFixed(3) : '') + '</sub>')"
+
+      - name: Post the review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/review.md

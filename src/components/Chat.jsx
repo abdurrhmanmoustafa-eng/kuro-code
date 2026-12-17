@@ -3,16 +3,17 @@ import { diffLines } from 'diff';
 import {
   FileText, FileDiff, FilePlus, ListTree, Search, SquareTerminal, Globe, ListTodo, Bot, Sparkles, MessageCircleQuestion,
   Flag, Plug, Compass, ChevronRight, ChevronDown, ShieldAlert, TriangleAlert, Info, Archive, CircleDot, Circle, CircleCheck, FileSearch, Square, Check,
-  Send, Trash, X, MessageCircle, Undo2,
+  Send, Trash, X, MessageCircle, Undo2, ClipboardCheck, CircleStop, Play, NotebookPen, Files, Braces, GitFork,
 } from '../icons.js';
 import Markdown from './Markdown.jsx';
 import DiffView from './DiffView.jsx';
 
 const TOOL_ICONS = {
   Read: FileText, Write: FilePlus, Edit: FileDiff, LS: ListTree, Glob: FileSearch, Grep: Search, Bash: SquareTerminal, BashOutput: SquareTerminal, KillShell: Square,
-  WebFetch: Globe, Browser: Compass, TodoWrite: ListTodo, Task: Bot, Skill: Sparkles, AskUser: MessageCircleQuestion, TaskComplete: Flag,
+  WebFetch: Globe, Browser: Compass, TodoWrite: ListTodo, Task: Bot, Skill: Sparkles, AskUser: MessageCircleQuestion, TaskComplete: Flag, ExitPlanMode: ClipboardCheck,
+  MultiEdit: Files, NotebookEdit: NotebookPen, LSP: Braces, TaskOutput: Bot, TaskStop: Square, SendMessage: Send, ListMcpResources: Plug, ReadMcpResource: Plug,
 };
-const TOOL_LABELS = { Read: 'Read', Write: 'Write', Edit: 'Edit', LS: 'List', Glob: 'Find', Grep: 'Search', Bash: 'Run', BashOutput: 'Output', KillShell: 'Stop shell', WebFetch: 'Fetch', Browser: 'Browser', TodoWrite: 'Update plan', Task: 'Subagent', Skill: 'Skill', AskUser: 'Question', TaskComplete: 'Complete' };
+const TOOL_LABELS = { Read: 'Read', Write: 'Write', Edit: 'Edit', LS: 'List', Glob: 'Find', Grep: 'Search', Bash: 'Run', BashOutput: 'Output', KillShell: 'Stop shell', WebFetch: 'Fetch', Browser: 'Browser', TodoWrite: 'Update plan', Task: 'Subagent', Skill: 'Skill', AskUser: 'Question', TaskComplete: 'Complete', ExitPlanMode: 'Plan', MultiEdit: 'Edit', NotebookEdit: 'Notebook', LSP: 'Code intelligence', TaskOutput: 'Task output', TaskStop: 'Stop task', SendMessage: 'Message subagent', ListMcpResources: 'MCP resources', ReadMcpResource: 'MCP resource' };
 
 function toolIcon(name) {
   if (name.startsWith('mcp__')) return Plug;
@@ -85,7 +86,10 @@ function ToolCard({ item, depth = 0 }) {
   const [open, setOpen] = useState(isTask);
   const Icon = toolIcon(item.name);
   const counts = useDiffCounts(item.display);
-  const cls = `tool ${item.status === 'error' ? 'err' : ''} ${item.status === 'denied' ? 'denied' : ''} ${isTask ? 'subagent' : ''}`;
+  const { onCancelTool } = React.useContext(ChatActions);
+  const cls = `tool ${item.status === 'error' ? 'err' : ''} ${item.status === 'denied' || item.status === 'cancelled' ? 'denied' : ''} ${isTask ? 'subagent' : ''}`;
+  // Stop just this call (a long command, a stuck subagent); the run carries on without it.
+  const canStop = item.status === 'running' && !item.waiting && onCancelTool && !NO_STOP.has(item.name);
   const status =
     item.status === 'running' ? (
       <>
@@ -95,6 +99,8 @@ function ToolCard({ item, depth = 0 }) {
       <span className="err-text">failed</span>
     ) : item.status === 'denied' ? (
       <span style={{ color: 'var(--warn)' }}>denied</span>
+    ) : item.status === 'cancelled' ? (
+      <span style={{ color: 'var(--warn)' }}>stopped</span>
     ) : (
       fmtMs(item.ms)
     );
@@ -108,7 +114,13 @@ function ToolCard({ item, depth = 0 }) {
         <span className="tool-name">{isTask && sub ? sub.description : toolLabel(item.name)}</span>
         {isTask && sub ? (
           <span className="tool-sum">
-            <span className="badge">{sub.type}</span> {sub.effort ? <span className="badge">{sub.effort}</span> : null} {sub.turns ? `${sub.turns} turns` : ''}
+            <span className="badge">{sub.type}</span> {sub.effort ? <span className="badge">{sub.effort}</span> : null}{' '}
+            {sub.worktree ? (
+              <span className="badge" title={`Works in its own git worktree, branch ${sub.worktree}`}>
+                <GitFork size={11} /> worktree
+              </span>
+            ) : null}{' '}
+            {sub.turns ? `${sub.turns} turns` : ''}
           </span>
         ) : (
           <span className="tool-sum" title={item.summary}>
@@ -119,9 +131,27 @@ function ToolCard({ item, depth = 0 }) {
                 <span className="add">+{counts.add}</span> <span className="del">-{counts.del}</span>
               </>
             )}
+            {item.diagnostics && (item.diagnostics.errors > 0 || item.diagnostics.warnings > 0) && (
+              <span className={`badge diag ${item.diagnostics.errors ? 'err' : 'warn'}`} title="Problems the language server found in the file after this change">
+                {item.diagnostics.errors ? `${item.diagnostics.errors} error${item.diagnostics.errors === 1 ? '' : 's'}` : `${item.diagnostics.warnings} warning${item.diagnostics.warnings === 1 ? '' : 's'}`}
+              </span>
+            )}
           </span>
         )}
         <span className="tool-status">{status}</span>
+        {canStop && (
+          <button
+            className="icon-btn tool-stop"
+            title={isTask ? 'Stop this subagent' : `Stop this ${toolLabel(item.name).toLowerCase()} call`}
+            aria-label="Stop this tool call"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancelTool(item.id);
+            }}
+          >
+            <CircleStop size={14} />
+          </button>
+        )}
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       </div>
       {open && isTask && item.children && (
@@ -185,12 +215,65 @@ export function TodoLine({ t }) {
   );
 }
 
+const NO_STOP = new Set(['TodoWrite', 'AskUser', 'ExitPlanMode', 'TaskComplete', 'Memory']);
+
+// Plan mode: the agent's plan, waiting for the user to approve it before anything changes.
+function PlanCard({ item, onRespond }) {
+  const [feedback, setFeedback] = useState('');
+  const plan = (item.input && item.input.plan) || '';
+  const answer = (decision, mode) => onRespond(item.requestId, { decision, mode, feedback });
+  const r = item.response;
+  const state = !item.resolved ? null : r && r.decision === 'deny' ? 'Sent back for changes' : r ? 'Approved' : 'Closed';
+  return (
+    <div className={`approval plan-card fade-in ${item.resolved ? 'resolved' : ''}`}>
+      <h4>
+        <ClipboardCheck size={15} />
+        <span style={{ flex: 1 }}>{item.resolved ? 'Plan' : 'Plan ready for your review'}</span>
+        {state && <span className="badge">{state}</span>}
+      </h4>
+      {item.resolved ? (
+        <details>
+          <summary className="tiny" style={{ cursor: 'pointer' }}>
+            Show the plan
+          </summary>
+          <div className="plan-body">
+            <Markdown text={plan} />
+          </div>
+        </details>
+      ) : (
+        <>
+          <div className="plan-body">
+            <Markdown text={plan} />
+          </div>
+          <div className="row">
+            <button className="btn primary" onClick={() => answer('allow', 'acceptEdits')} autoFocus>
+              <Play size={13} /> Approve, auto-accept edits
+            </button>
+            <button className="btn" onClick={() => answer('allow', 'ask')}>
+              Approve, ask before each change
+            </button>
+            <button className="btn" onClick={() => answer('deny')}>
+              Keep planning
+            </button>
+          </div>
+          <div className="row">
+            <input placeholder="What should change in the plan? (Enter sends it back)" value={feedback} onChange={(e) => setFeedback(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && feedback.trim() && answer('deny')} />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ApprovalCard({ item, onRespond }) {
   const [feedback, setFeedback] = useState('');
   const p = item.preview;
   const input = item.input || {};
   const answer = (decision) => onRespond(item.requestId, { decision, feedback });
-  const resolvedText = item.response ? (item.response.decision === 'deny' ? 'Denied' : item.response.decision === 'always' ? 'Allowed for this session' : 'Allowed') : 'Closed';
+  const resolvedText = item.response ? (item.response.decision === 'deny' ? 'Denied' : item.response.decision === 'always' ? 'Allowed for this session' : item.response.decision === 'alwaysProject' ? 'Allowed in this project' : 'Allowed') : 'Closed';
+  // "Bash(npm run:*)" reads as "npm run commands"
+  const sug = item.suggestion;
+  const sugLabel = !sug ? null : /^Bash\((.+):\*\)$/.test(sug) ? `\`${sug.replace(/^Bash\((.+):\*\)$/, '$1')}\` commands` : /^WebFetch\(domain:(.+)\)$/.test(sug) ? sug.replace(/^WebFetch\(domain:(.+)\)$/, '$1') : toolLabel(sug);
   const who = item.agentLabel ? `Subagent "${item.agentLabel}"` : 'K3 Labs';
   return (
     <div className={`approval fade-in ${item.resolved ? 'resolved' : ''}`}>
@@ -200,10 +283,14 @@ function ApprovalCard({ item, onRespond }) {
           {who} wants to {item.toolName === 'Bash' ? 'run a command' : `use ${toolLabel(item.toolName)}`}
           {item.resolved && item.summary ? <span className="tiny mono"> {item.summary}</span> : null}
         </span>
+        {!item.resolved && item.risk && <span className={`risk-badge ${item.risk.level}`}>{item.risk.level} risk</span>}
         {item.resolved && <span className="badge">{resolvedText}</span>}
       </h4>
       {!item.resolved && (
         <>
+          {(item.reason || (item.risk && item.risk.reasons && item.risk.reasons.length > 0)) && (
+            <div className="approval-why">{item.reason || `This command ${item.risk.reasons.join('; ')}.`}</div>
+          )}
           {p && p.type === 'diff' ? (
             <DiffView file={p.file} oldText={p.oldText} newText={p.newText} maxLines={200} />
           ) : item.toolName === 'Bash' ? (
@@ -216,9 +303,16 @@ function ApprovalCard({ item, onRespond }) {
             <button className="btn primary" onClick={() => answer('allow')} autoFocus>
               Allow
             </button>
-            <button className="btn" onClick={() => answer('always')}>
-              Always allow {toolLabel(item.toolName)}
-            </button>
+            {sug && (
+              <button className="btn" onClick={() => answer('always')} title={`Adds the rule ${sug} for this session`}>
+                Always allow {sugLabel}
+              </button>
+            )}
+            {sug && item.projectDir !== null && (
+              <button className="btn" onClick={() => answer('alwaysProject')} title={`Saves the rule ${sug} for this project (Settings → Permissions)`}>
+                Always in this project
+              </button>
+            )}
             <button className="btn danger" onClick={() => answer('deny')}>
               Deny
             </button>
@@ -349,9 +443,13 @@ function Item({ item, depth, onRespond }) {
     case 'assistant':
       return <AssistantMsg item={item} />;
     case 'tool':
+      // the plan card shows ExitPlanMode itself
+      if (item.name === 'ExitPlanMode') return null;
       return <ToolCard item={item} depth={depth} />;
     case 'approval':
       return <ApprovalCard item={item} onRespond={onRespond} />;
+    case 'plan':
+      return <PlanCard item={item} onRespond={onRespond} />;
     case 'ask':
       return <AskCard item={item} onRespond={onRespond} />;
     case 'retry':
@@ -469,7 +567,7 @@ function buildBlocks(items, running) {
       for (const it of turn) out.push({ item: it });
       return;
     }
-    const warns = [...steps].filter((it) => it.kind === 'notice' || it.kind === 'retry').length;
+    const warns = [...steps].filter((it) => (it.kind === 'notice' && it.level !== 'info') || it.kind === 'retry').length;
     out.push({ work: [...steps], tools, warns, ms: lead && lead.workedMs, key: `w-${[...steps][0].id}` });
     for (const it of turn) if (!steps.has(it)) out.push({ item: it });
   };
@@ -516,7 +614,7 @@ function sliceStart(items, limit) {
   return 0;
 }
 
-export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewind, children }) {
+export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewind, onCancelTool, onResume, children }) {
   const ref = useRef(null);
   const [limit, setLimit] = useState(250);
   const stick = useRef(true);
@@ -535,7 +633,7 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewi
   const start = view ? sliceStart(view.items, limit) : 0;
   const blocks = view ? buildBlocks(view.items.slice(start), !!view.running) : [];
   const running = !!(view && view.running);
-  const actions = useMemo(() => ({ onQueue, onDismiss, onRewind, running }), [onQueue, onDismiss, onRewind, running]);
+  const actions = useMemo(() => ({ onQueue, onDismiss, onRewind, onCancelTool: running ? onCancelTool : null, running }), [onQueue, onDismiss, onRewind, onCancelTool, running]);
   return (
     <div className="chat" ref={ref} onScroll={onScroll}>
       {children}
@@ -549,6 +647,18 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewi
           <ChatActions.Provider value={actions}>
             {blocks.map((b) => (b.work ? <Work key={b.key} block={b} onRespond={onRespond} /> : <Item key={b.item.id} item={b.item} onRespond={onRespond} />))}
           </ChatActions.Provider>
+          {view.interrupted && !running && onResume && (
+            <div className="resume-banner fade-in">
+              <TriangleAlert size={15} />
+              <span style={{ flex: 1 }}>The last run here was cut off when K3 Labs closed. Pick it up where it stopped?</span>
+              <button className="btn small primary" onClick={() => onResume(false)}>
+                <Play size={13} /> Resume
+              </button>
+              <button className="btn small ghost" onClick={() => onResume(true)}>
+                Dismiss
+              </button>
+            </div>
+          )}
           {view.compacting && (
             <div className="notice">
               <div className="spinner" /> Summarizing earlier messages to free up context…

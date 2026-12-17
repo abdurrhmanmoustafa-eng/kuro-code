@@ -1,17 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play } from '../icons.js';
+import { Smartphone, Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play, Shield, Webhook, CalendarClock } from '../icons.js';
 import { api, errMsg } from '../api.js';
 import Logo from './Logo.jsx';
+import { PhoneSettings } from './Remote.jsx';
+import { Permissions, Hooks } from './SecuritySettings.jsx';
+import Schedules from './Schedules.jsx';
 
 const TABS = [
   { id: 'providers', label: 'Providers & keys', icon: KeyRound },
   { id: 'general', label: 'General', icon: SlidersHorizontal },
   { id: 'usage', label: 'Usage & limits', icon: Coins },
+  { id: 'permissions', label: 'Permissions', icon: Shield },
+  { id: 'hooks', label: 'Hooks', icon: Webhook },
+  { id: 'schedules', label: 'Scheduled tasks', icon: CalendarClock },
   { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'skills', label: 'Skills', icon: Sparkles },
   { id: 'plugins', label: 'Plugins', icon: Puzzle },
   { id: 'mcp', label: 'MCP servers', icon: Plug },
   { id: 'agents', label: 'Subagents', icon: Bot },
+  { id: 'phone', label: 'Phone', icon: Smartphone, desktopOnly: true },
   { id: 'about', label: 'About', icon: Info },
 ];
 
@@ -19,7 +26,7 @@ function Toggle({ on, onChange }) {
   return <button className={`toggle ${on ? 'on' : ''}`} onClick={() => onChange(!on)} aria-pressed={on} />;
 }
 
-export default function Settings({ tab, setTab, onClose, settings, saveSettings, providers, reloadProviders, info, projectDir, model, toast }) {
+export default function Settings({ tab, setTab, onClose, settings, saveSettings, providers, reloadProviders, info, projectDir, model, toast, onOpenSession }) {
   useEffect(() => {
     const k = (e) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', k);
@@ -30,7 +37,7 @@ export default function Settings({ tab, setTab, onClose, settings, saveSettings,
       <div className="modal fade-in">
         <nav className="modal-nav">
           <h3>Settings</h3>
-          {TABS.map((t) => {
+          {TABS.filter((t) => !(t.desktopOnly && api.remote)).map((t) => {
             const I = t.icon;
             return (
               <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
@@ -46,11 +53,15 @@ export default function Settings({ tab, setTab, onClose, settings, saveSettings,
           {tab === 'providers' && <Providers providers={providers} reload={reloadProviders} settings={settings} saveSettings={saveSettings} toast={toast} model={model} info={info} />}
           {tab === 'general' && <General settings={settings} save={saveSettings} info={info} providers={providers} />}
           {tab === 'usage' && <Usage settings={settings} save={saveSettings} providers={providers} />}
+          {tab === 'permissions' && <Permissions projectDir={projectDir} toast={toast} />}
+          {tab === 'hooks' && <Hooks projectDir={projectDir} toast={toast} />}
+          {tab === 'schedules' && <Schedules projectDir={projectDir} toast={toast} onOpenSession={onOpenSession} />}
           {tab === 'voice' && <Voice settings={settings} save={saveSettings} providers={providers} />}
           {tab === 'skills' && <Skills projectDir={projectDir} toast={toast} info={info} />}
           {tab === 'plugins' && <Plugins toast={toast} info={info} />}
           {tab === 'mcp' && <Mcp projectDir={projectDir} toast={toast} />}
           {tab === 'agents' && <Agents projectDir={projectDir} info={info} />}
+          {tab === 'phone' && <PhoneSettings settings={settings} toast={toast} />}
           {tab === 'about' && <About info={info} />}
         </div>
       </div>
@@ -114,7 +125,8 @@ function ProviderCard({ p, reload, settings, saveSettings, toast, current }) {
     setTest({ state: 'wait' });
     try {
       const r = await api.invoke('provider:test', p.id, testModel);
-      setTest({ state: 'ok', text: `Connected in ${r.ms}ms - ${r.model} replied "${r.text}"` });
+      const tools = { yes: 'calls tools', partial: 'calls tools, but not exactly as asked', no: 'did not call tools', unsupported: 'tool calling failed' }[r.tools] || '';
+      setTest({ state: r.tools === 'yes' || !r.tools ? 'ok' : 'warn', text: `Connected in ${r.ms}ms - ${r.model} replied "${r.text}"${tools ? `; ${tools}` : ''}${r.toolsNote ? ` (${r.toolsNote})` : ''}. Context window ${Math.round((r.contextWindow || 0) / 1000)}K.` });
     } catch (e) {
       setTest({ state: 'err', text: errMsg(e) });
     }
@@ -207,11 +219,13 @@ function ProviderCard({ p, reload, settings, saveSettings, toast, current }) {
               )}
             </>
           )}
-          {!p.custom && (
-          <div className="row" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <button className="btn" onClick={saveConn}>
-              Save connection
-            </button>
+          {(!p.custom || p.models.length > 0) && (
+          <div className="row" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: p.custom ? 10 : 0 }}>
+            {!p.custom && (
+              <button className="btn" onClick={saveConn}>
+                Save connection
+              </button>
+            )}
             <span className="tiny">Test with</span>
             <input className="input mono" style={{ width: 240 }} value={testModel} onChange={(e) => setTestModel(e.target.value)} />
             <button className="btn" onClick={runTest} disabled={!testModel}>
@@ -220,7 +234,7 @@ function ProviderCard({ p, reload, settings, saveSettings, toast, current }) {
           </div>
           )}
           {test && (
-            <div className={`tiny ${test.state === 'ok' ? 'ok-text' : test.state === 'err' ? 'err-text' : ''}`} style={{ marginTop: 8 }}>
+            <div className={`tiny ${test.state === 'ok' ? 'ok-text' : test.state === 'err' ? 'err-text' : test.state === 'warn' ? 'warn-text' : ''}`} style={{ marginTop: 8 }}>
               {test.state === 'wait' ? 'Testing…' : test.text}
             </div>
           )}
@@ -287,6 +301,8 @@ function General({ settings, save, info, providers }) {
       <ToggleRow label="Anthropic web search" help="Lets Claude models search the web (server-side tool, billed per search by Anthropic)." on={settings.webSearch} onChange={(v) => save({ webSearch: v })} />
       <ToggleRow label="Refusal fallback for Claude" help="If a newer Claude model declines a request, the API retries it on a fallback model automatically." on={settings.refusalFallback} onChange={(v) => save({ refusalFallback: v })} />
       <ToggleRow label="Load Claude Code skills, commands, agents and plugins" help="Also read ~/.claude and <project>/.claude folders, so your existing Claude Code setup works in K3 Labs." on={settings.claudeCompat} onChange={(v) => save({ claudeCompat: v })} />
+      <CodeIntelligence settings={settings} save={save} />
+      <TelemetryCard settings={settings} save={save} />
     </>
   );
 }
@@ -476,6 +492,114 @@ function ToggleRow({ label, help, on, onChange }) {
         <div className="card-sub">{help}</div>
       </div>
       <Toggle on={!!on} onChange={onChange} />
+    </div>
+  );
+}
+
+// Language servers: what the agent's LSP tool and after-edit checks can use in this project.
+function CodeIntelligence({ settings, save }) {
+  const [st, setSt] = useState(null);
+  const load = () => api.invoke('lsp:status', settings.lastProject).then(setSt).catch(() => setSt(null));
+  useEffect(() => {
+    load();
+  }, [settings.lsp, settings.lastProject]);
+  const on = settings.lsp !== false;
+  return (
+    <div className="card lsp-card">
+      <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+        <div style={{ flex: 1 }}>
+          <div className="card-title">Code intelligence</div>
+          <div className="card-sub">
+            Language servers let the agent jump to definitions, find references and see type errors right after it edits a file. K3 Labs uses the ones you have installed. Add others under <span className="mono">lspServers</span> in settings or with a plugin's <span className="mono">.lsp.json</span>.
+          </div>
+        </div>
+        <Toggle on={on} onChange={(v) => save({ lsp: v })} />
+      </div>
+      {on && st && (
+        <>
+          <div className="lsp-list">
+            {st.servers.map((s) => (
+              <div key={s.name} className={`lsp-row ${s.installed ? '' : 'off'}`} title={s.command}>
+                <span className={`dot ${s.state === 'running' ? 'ok' : s.state === 'dead' ? 'bad' : ''}`} />
+                <span className="lsp-name">{s.name}</span>
+                <span className="p-dim">{s.extensions.slice(0, 5).join(' ')}</span>
+                <span className="grow" />
+                <span className="p-dim">{s.state === 'running' ? 'running' : s.state === 'dead' ? `stopped${s.error ? `: ${s.error}` : ''}` : s.installed ? (s.source === 'built-in' ? 'installed' : s.source) : 'not installed'}</span>
+              </div>
+            ))}
+          </div>
+          <div className="lsp-foot">
+            <label className="check">
+              <input type="checkbox" checked={settings.lspDiagnostics !== false} onChange={(e) => save({ lspDiagnostics: e.target.checked })} /> Show the agent new errors after each edit
+            </label>
+            <button className="btn small" onClick={() => api.invoke('lsp:stopAll').then(load)}>
+              Restart servers
+            </button>
+          </div>
+          {!st.trusted && <div className="card-sub lsp-note">Servers installed inside this project (node_modules) are used once you trust the project in Settings → Permissions.</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+// OpenTelemetry export: off unless turned on, to a collector the user names.
+function TelemetryCard({ settings, save }) {
+  const t = settings.telemetry || {};
+  const [endpoint, setEndpoint] = useState(t.endpoint || 'http://localhost:4318');
+  const [headers, setHeaders] = useState(t.headers || '');
+  const [st, setSt] = useState(null);
+  const [test, setTest] = useState(null);
+  const put = (patch) => save({ telemetry: { ...t, ...patch } });
+  useEffect(() => {
+    const load = () => api.invoke('telemetry:status').then(setSt).catch(() => {});
+    load();
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
+  }, [t.enabled]);
+  const runTest = async () => {
+    setTest({ busy: true });
+    put({ endpoint: endpoint.trim(), headers: headers.trim() });
+    setTest(await api.invoke('telemetry:test'));
+  };
+  return (
+    <div className="card otel-card">
+      <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
+        <div style={{ flex: 1 }}>
+          <div className="card-title">OpenTelemetry export</div>
+          <div className="card-sub">
+            Send usage metrics and events (sessions, tokens, cost, tool calls, API errors, permission decisions) to your own OpenTelemetry collector over OTLP/HTTP. Nothing is sent anywhere unless this is on. Prompt text is left out unless you include it below; tool inputs and file contents never leave.
+          </div>
+        </div>
+        <Toggle on={!!t.enabled} onChange={(v) => put({ enabled: v, endpoint: endpoint.trim(), headers: headers.trim() })} />
+      </div>
+      {t.enabled && (
+        <div className="otel-fields">
+          <div className="field">
+            <label>Collector address</label>
+            <input className="input mono" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} onBlur={() => put({ endpoint: endpoint.trim() })} placeholder="http://localhost:4318" />
+          </div>
+          <div className="field">
+            <label>Headers</label>
+            <input className="input mono" value={headers} onChange={(e) => setHeaders(e.target.value)} onBlur={() => put({ headers: headers.trim() })} placeholder="Authorization=Bearer%20token,x-team=web" />
+            <span className="help">Comma-separated name=value pairs, URL-encoded, as in OTEL_EXPORTER_OTLP_HEADERS.</span>
+          </div>
+          <div className="lsp-foot">
+            <label className="check">
+              <input type="checkbox" checked={!!t.logPrompts} onChange={(e) => put({ logPrompts: e.target.checked })} /> Include prompt text in events
+            </label>
+            <button className="btn small" onClick={runTest} disabled={test && test.busy}>
+              Send a test event
+            </button>
+          </div>
+          {test && !test.busy && <div className={`tiny ${test.ok ? 'ok-text' : 'err-text'}`}>{test.ok ? `The collector accepted it (${test.ms} ms).` : test.error}</div>}
+          {st && st.last && st.last.at && (
+            <div className="tiny">
+              Last export {new Date(st.last.at).toLocaleTimeString()}: {st.last.ok ? `ok, ${st.last.sent} events so far` : st.last.error}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -802,7 +926,7 @@ function Mcp({ projectDir, toast }) {
               <div className="card-title">
                 {s.name} <span className="badge">{s.type}</span> {s.plugin && <span className="badge">plugin {s.plugin}</span>}
               </div>
-              <div className="card-sub">{s.status === 'connected' ? `${s.tools.length} tools` : s.status === 'connecting' ? 'Connecting…' : s.error}</div>
+              <div className="card-sub">{s.status === 'connected' ? [`${s.tools.length} tools`, s.resources ? `${s.resources} resources` : '', s.prompts && s.prompts.length ? `prompts: ${s.prompts.map((p) => `/mcp__${s.name}__${p}`).join(', ')}` : ''].filter(Boolean).join(' · ') : s.status === 'connecting' ? 'Connecting…' : s.error}</div>
               {s.tools.length > 0 && (
                 <div className="tag-list">
                   {s.tools.slice(0, 30).map((t) => (
@@ -848,20 +972,132 @@ function Mcp({ projectDir, toast }) {
 }
 
 // ------------------------------------------------------------------ agents
+const AGENT_TOOLS = ['Read', 'Glob', 'Grep', 'LS', 'Edit', 'Write', 'Bash', 'WebFetch', 'Browser', 'TodoWrite', 'Task', 'Skill'];
+const EMPTY_AGENT = { name: '', description: '', tools: [], model: '', effort: '', permissionMode: '', maxTurns: '', prompt: '', scope: 'user' };
+
+function AgentForm({ initial, projectDir, onDone, onCancel }) {
+  const [a, setA] = useState(initial);
+  const [err, setErr] = useState(null);
+  const set = (k) => (e) => setA({ ...a, [k]: e.target.value });
+  const toggleTool = (t) => setA({ ...a, tools: a.tools.includes(t) ? a.tools.filter((x) => x !== t) : [...a.tools, t] });
+  const save = () =>
+    api
+      .invoke('agents:save', { ...a, overwrite: !!initial.file }, projectDir)
+      .then(onDone)
+      .catch((e) => setErr(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')));
+  return (
+    <div className="card agent-form">
+      <div className="field">
+        <label>Name</label>
+        <input className="input mono" value={a.name} onChange={set('name')} placeholder="test-runner" disabled={!!initial.file} />
+      </div>
+      <div className="field">
+        <label>When to use it</label>
+        <input className="input" value={a.description} onChange={set('description')} placeholder="Runs the test suite and reports failures with file and line" />
+      </div>
+      <div className="field">
+        <label>Tools</label>
+        <div className="tag-list">
+          {AGENT_TOOLS.map((t) => (
+            <button key={t} type="button" className={`tag tag-toggle ${a.tools.includes(t) ? 'on' : ''}`} onClick={() => toggleTool(t)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        <div className="p-dim small">{a.tools.length ? 'Only the ones picked (plus the todo list).' : 'None picked: every tool, MCP tools included.'}</div>
+      </div>
+      <div className="agent-form-row">
+        <div className="field">
+          <label>Model</label>
+          <input className="input mono" value={a.model} onChange={set('model')} placeholder="inherit" />
+        </div>
+        <div className="field">
+          <label>Effort</label>
+          <select className="select" value={a.effort} onChange={set('effort')}>
+            <option value="">Default (medium)</option>
+            <option value="light">Light</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="max">Max</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>Permissions</label>
+          <select className="select" value={a.permissionMode} onChange={set('permissionMode')}>
+            <option value="">Same as the session</option>
+            <option value="plan">Read only (plan)</option>
+            <option value="ask">Ask before changes</option>
+            <option value="acceptEdits">Accept edits</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>Turn limit</label>
+          <input className="input" type="number" min="1" value={a.maxTurns} onChange={set('maxTurns')} placeholder="default" />
+        </div>
+      </div>
+      <div className="field">
+        <label>Instructions</label>
+        <textarea className="textarea" rows={7} value={a.prompt} onChange={set('prompt')} placeholder="You run the project's tests. Find the test command, run it, and report each failure with the file, line and error. Do not change any files." />
+      </div>
+      <div className="agent-form-row end">
+        {!initial.file && projectDir && (
+          <select className="select" value={a.scope} onChange={set('scope')} style={{ width: 'auto' }}>
+            <option value="user">For all projects</option>
+            <option value="project">For this project (.k3labs/agents)</option>
+          </select>
+        )}
+        <span className="grow" />
+        <button className="btn ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <button className="btn primary" onClick={save}>
+          {initial.file ? 'Save changes' : 'Create subagent'}
+        </button>
+      </div>
+      {err && <div className="callout err">{err}</div>}
+      <div className="p-dim small">A model id or a short name such as sonnet, opus or haiku; one your provider does not offer falls back to the session's model. A subagent never gets more permissions than the session it runs in.</div>
+    </div>
+  );
+}
+
 function Agents({ projectDir, info }) {
   const [agents, setAgents] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const load = () => api.invoke('agents:list', projectDir).then(setAgents);
   useEffect(() => {
-    api.invoke('agents:list', projectDir).then(setAgents);
+    load();
   }, [projectDir]);
+  const remove = (a) => {
+    if (!window.confirm(`Move the subagent "${a.name}" to the Recycle Bin?`)) return;
+    api.invoke('agents:remove', a.file, projectDir).then(load);
+  };
+  const MODE = { plan: 'read only', ask: 'asks first', acceptEdits: 'accepts edits', auto: 'full auto' };
   return (
     <>
       <h2>Subagents</h2>
       <p className="desc">
-        K3 Labs can spin up subagents with the Task tool - each gets a fresh context and runs in parallel with others, then reports back. Define your own as Markdown files in <span className="mono">{info && info.home}\agents</span> or <span className="mono">.k3labs/agents</span> with frontmatter: name, description, tools (comma separated), model.
+        K3 Labs can hand work to subagents with the Task tool. Each one gets a fresh context, its own tools and model, runs in parallel with others (or in the background while the agent carries on) and reports back. They are Markdown files in <span className="mono">{info && info.home}\agents</span>, <span className="mono">.k3labs/agents</span> or the Claude Code folders.
       </p>
-      <button className="btn" style={{ marginBottom: 14 }} onClick={() => api.invoke('shell:openPath', `${info.home}\\agents`)}>
-        <FolderOpen size={14} /> Open agents folder
-      </button>
+      {editing ? (
+        <AgentForm
+          initial={editing}
+          projectDir={projectDir}
+          onCancel={() => setEditing(null)}
+          onDone={() => {
+            setEditing(null);
+            load();
+          }}
+        />
+      ) : (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+          <button className="btn primary" onClick={() => setEditing({ ...EMPTY_AGENT })}>
+            <Plus size={14} /> New subagent
+          </button>
+          <button className="btn" onClick={() => api.invoke('shell:openPath', `${info.home}\\agents`)}>
+            <FolderOpen size={14} /> Open agents folder
+          </button>
+        </div>
+      )}
       {agents.map((a) => (
         <div className="card" key={a.name}>
           <div className="card-head">
@@ -871,16 +1107,33 @@ function Agents({ projectDir, info }) {
                 {a.name} <span className="badge">{a.source}</span>
               </div>
               <div className="card-sub">{a.description}</div>
-              {a.tools && (
-                <div className="tag-list">
-                  {a.tools.map((t) => (
-                    <span key={t} className="tag">
-                      {t}
-                    </span>
-                  ))}
-                </div>
-              )}
+              <div className="tag-list">
+                {a.model && <span className="tag">model {a.model}</span>}
+                {a.effort && <span className="tag">{a.effort} effort</span>}
+                {a.permissionMode && <span className="tag">{MODE[a.permissionMode] || a.permissionMode}</span>}
+                {a.maxTurns && <span className="tag">{a.maxTurns} turns max</span>}
+                {(a.tools || []).map((t) => (
+                  <span key={t} className="tag mono">
+                    {t}
+                  </span>
+                ))}
+                {(a.disallowedTools || []).map((t) => (
+                  <span key={t} className="tag mono strike">
+                    {t}
+                  </span>
+                ))}
+              </div>
             </div>
+            {a.editable && a.file && !editing && (
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button className="btn small ghost" onClick={() => setEditing({ ...EMPTY_AGENT, ...a, tools: a.tools || [], model: a.model || '', effort: a.effort || '', permissionMode: a.permissionMode || '', maxTurns: a.maxTurns || '', scope: a.scope })}>
+                  Edit
+                </button>
+                <button className="icon-btn sm" title="Move to the Recycle Bin" onClick={() => remove(a)}>
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       ))}

@@ -91,10 +91,24 @@ class BrowserController {
     this.applyLayout();
   }
 
+  // While the phone is watching and the desktop is not showing the page, keep it painting just
+  // outside the window so pictures of it stay current.
+  setRemoteViewing(on) {
+    if (this.remoteViewing === on) return;
+    this.remoteViewing = on;
+    this.applyLayout();
+  }
+
   applyLayout() {
     const win = this.getWin();
     if (!this.view || !win) return;
     const r = this.layoutRect;
+    if (!r && this.remoteViewing) {
+      this.view.setBounds({ x: -PAGE_WIDTH - 200, y: 0, width: PAGE_WIDTH, height: 900 });
+      this.view.setVisible(true);
+      this.wc && this.wc.setZoomFactor(1);
+      return;
+    }
     if (!r) {
       this.view.setVisible(false);
       this.view.setBounds(HIDDEN);

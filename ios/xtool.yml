@@ -1,0 +1,5 @@
+version: 1
+bundleID: labs.k3.app
+product: K3Labs
+infoPath: Info.plist
+iconPath: Icon.png

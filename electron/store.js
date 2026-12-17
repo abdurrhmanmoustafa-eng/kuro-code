@@ -22,12 +22,24 @@ const DEFAULT_SETTINGS = {
   maxAgentDepth: 1,
   mcpServers: {},
   trustedProjectMcp: [],
+  // Permission rules (Claude Code syntax), rules saved per project from "Always allow", projects whose
+  // own allow rules and hooks are trusted, lifecycle hooks, and secret env vars commands may still see.
+  permissions: { allow: [], deny: [], ask: [] },
+  projectRules: {},
+  trustedProjects: [],
+  hooks: {},
+  shellEnvPassthrough: [],
   disabledPlugins: [],
   recentProjects: [],
   lastProject: null,
   onboarded: false,
   // Switch to this model when the main one keeps failing.
   backup: { enabled: false, provider: '', model: '', afterRetries: 3, retryPrimaryMin: 10 },
+  remote: { enabled: false, port: 47821 },
+  // Scheduled tasks: { id, name, cron, prompt, projectDir, permissionMode, enabled, lastChecked, lastRun, lastSessionId, lastError }
+  schedules: [],
+  // OpenTelemetry export (off by default): { enabled, endpoint, headers, logPrompts, interval }
+  telemetry: { enabled: false, endpoint: 'http://localhost:4318', headers: '', logPrompts: false, interval: 10 },
   // Spending: a daily limit in US dollars (0 = none) and per-model prices for models without a built-in price.
   dailyLimit: 0,
   stopAtLimit: true,
@@ -66,7 +78,7 @@ class Store {
 
   loadSettings() {
     const s = readJson(this.settingsFile, {});
-    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) }, backup: { ...DEFAULT_SETTINGS.backup, ...(s.backup || {}) } };
+    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) }, backup: { ...DEFAULT_SETTINGS.backup, ...(s.backup || {}) }, remote: { ...DEFAULT_SETTINGS.remote, ...(s.remote || {}) } };
   }
 
   getSettings() {

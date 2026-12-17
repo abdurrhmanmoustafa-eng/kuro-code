@@ -25,6 +25,9 @@ const PRESETS = {
       'claude-haiku-4-5',
     ],
     defaultModel: 'claude-opus-5-5',
+    // Short names that subagent definitions (and Claude Code agent files) use.
+    aliases: { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', fable: 'claude-fable-5-2' },
+    modelPattern: '^claude-',
   },
   openai: {
     id: 'openai',
@@ -39,6 +42,8 @@ const PRESETS = {
     tts: { model: 'gpt-4o-mini-tts', voices: ['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'] },
     models: ['gpt-5', 'gpt-5-mini', 'gpt-4.1', 'o3', 'o4-mini'],
     defaultModel: 'gpt-5',
+    aliases: { mini: 'gpt-5-mini' },
+    modelPattern: '^(gpt-|o\\d|chatgpt-)',
   },
   openrouter: {
     id: 'openrouter',
@@ -52,6 +57,7 @@ const PRESETS = {
     headers: { 'X-Title': 'K3 Labs' },
     models: ['anthropic/claude-opus-4.1', 'openai/gpt-5', 'google/gemini-2.5-pro', 'qwen/qwen3-coder', 'deepseek/deepseek-chat-v3.1', 'moonshotai/kimi-k2', 'x-ai/grok-code-fast-1'],
     defaultModel: 'openai/gpt-5',
+    modelPattern: '^[\\w.-]+/[\\w.:-]+$',
   },
   gemini: {
     id: 'gemini',
@@ -183,9 +189,23 @@ function resolveProvider(providerId, settings, getKey) {
   };
 }
 
+// The model a subagent should use on this provider. "inherit" (or nothing) keeps the parent's
+// model; short names come from the provider's own aliases; a full model id is used when the
+// provider is known to serve it. Anything else falls back to the parent's model with a note, so an
+// agent file written for one provider never breaks a session on another.
+function resolveModel(cfg, requested, fallback) {
+  const r = String(requested || '').trim();
+  if (!r || /^(inherit|default)$/i.test(r)) return { model: fallback };
+  const alias = cfg.aliases && cfg.aliases[r.toLowerCase()];
+  if (alias) return { model: alias };
+  const known = [...(cfg.models || []), ...(cfg.customModels || [])];
+  if (known.includes(r) || cfg.custom || (cfg.modelPattern && new RegExp(cfg.modelPattern).test(r))) return { model: r };
+  return { model: fallback, note: `"${r}" is not a model ${cfg.name || 'this provider'} offers, so it uses ${fallback}` };
+}
+
 function getAdapter(api) {
   if (api === 'anthropic') return require('./anthropic');
   return require('./openai');
 }
 
-module.exports = { PRESETS, resolveProvider, getAdapter, contextWindowFor };
+module.exports = { PRESETS, resolveProvider, resolveModel, getAdapter, contextWindowFor };

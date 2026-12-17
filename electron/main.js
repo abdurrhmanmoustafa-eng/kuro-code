@@ -4,6 +4,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const scheduler = require('./scheduler');
+const { Telemetry } = require('./telemetry');
+const { checkModel } = require('./agent/providers/health');
+let telemetry = null;
 const { Store, localDay } = require('./store');
 const { PRESETS, resolveProvider, getAdapter, contextWindowFor } = require('./agent/providers');
 const { Agent, renderTranscript, isTransient } = require('./agent/agent');
@@ -18,11 +22,16 @@ const updater = require('./updater');
 const { Checkpoints } = require('./checkpoints');
 const { ProjectMemory } = require('./agent/memory');
 const pricing = require('./agent/pricing');
+const { RemoteServer } = require('./remote');
+const permissions = require('./agent/permissions');
+const { HookRunner, loadHooks } = require('./agent/hooks');
+const { LspManager } = require('./agent/lsp');
+const gitTools = require('./agent/git');
 
 if (process.env.K3_USER_DATA) app.setPath('userData', process.env.K3_USER_DATA);
 const SELFTEST = !!process.env.K3_SELFTEST;
 
-if (!SELFTEST && !app.requestSingleInstanceLock()) app.quit();
+if (!SELFTEST && !process.env.K3_PHONE_TEST && !app.requestSingleInstanceLock()) app.quit();
 if (SELFTEST && process.env.K3_FAKE_AUDIO) {
   // Feed a recorded clip in as the microphone so voice mode can be tested end to end.
   app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
@@ -44,7 +53,11 @@ let mcpProject = null;
 let browser = null;
 let checkpoints = null;
 let memory = null;
+let lsp = null;
 let limitWarnedDay = null;
+let remote = null; // the phone server
+const handlers = new Map(); // every IPC handler, so the phone can call the same ones
+const notes = []; // recent finished runs and requests for the phone's notifications
 
 // Adds one model call to the session's and today's spending, and enforces the daily limit.
 function trackCost(model, usage, sessionId, s) {
@@ -54,13 +67,13 @@ function trackCost(model, usage, sessionId, s) {
   if (s && cost != null) s.cost = (s.cost || 0) + cost;
   if (sessionId) send('agent:event', { sessionId, type: 'cost', sessionCost: s ? s.cost || 0 : null, todayCost: day.cost, priced: cost != null, model });
   const limit = Number(settings.dailyLimit) || 0;
-  if (!limit) return { over: false };
-  if (day.cost >= limit) return { over: true, limit, today: day.cost };
+  if (!limit) return { over: false, cost };
+  if (day.cost >= limit) return { over: true, limit, today: day.cost, cost };
   if (day.cost >= limit * 0.8 && limitWarnedDay !== localDay() && sessionId) {
     limitWarnedDay = localDay();
     send('agent:event', { sessionId, type: 'notice', level: 'warn', text: `You've used $${day.cost.toFixed(2)} of your $${limit.toFixed(2)} daily limit.` });
   }
-  return { over: false };
+  return { over: false, cost };
 }
 
 function overLimit() {
@@ -77,13 +90,169 @@ function backupTarget() {
   if (cfg.custom && !cfg.baseURL) return null;
   return { cfg, model: b.model };
 }
-const runs = new Map(); // sessionId -> { agent, ac, blocker, session }
+const runs = new Map(); // sessionId -> { agent, ac, blocker, session, persist }
+// Permission decisions and hook runs, newest last, for the Permissions and Hooks screens.
+const permHistory = [];
+const hookHistory = [];
+function pushCapped(list, item, max) {
+  list.push(item);
+  if (list.length > max) list.splice(0, list.length - max);
+}
+function permissionLogFile() {
+  return path.join(app.getPath('userData'), 'permission-log.jsonl');
+}
+function logPermission(sessionId, entry) {
+  const e = { sessionId, ...entry };
+  if (telemetry) telemetry.decision(entry, { sessionId });
+  pushCapped(permHistory, e, 500);
+  try {
+    const f = permissionLogFile();
+    const st = fs.existsSync(f) ? fs.statSync(f) : null;
+    if (st && st.size > 2 * 1024 * 1024) fs.renameSync(f, `${f}.1`);
+    fs.appendFileSync(f, `${JSON.stringify(e)}\n`);
+  } catch {
+    /* the in-memory history still has it */
+  }
+}
+function readPermissionLog(limit = 300) {
+  try {
+    const lines = fs.readFileSync(permissionLogFile(), 'utf8').trim().split('\n').slice(-limit);
+    return lines.map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+  } catch {
+    return permHistory.slice(-limit);
+  }
+}
+// "Always allow in this project" rules live in K3 Labs' settings, not in the project's files, so
+// a cloned repository can never grant itself permissions.
+function saveProjectRule(cwd, rule) {
+  const settings = store.getSettings();
+  const key = permissions.norm(cwd || '');
+  const all = { ...(settings.projectRules || {}) };
+  const cur = all[key] || { allow: [] };
+  if (!cur.allow.includes(rule)) cur.allow = [...cur.allow, rule];
+  all[key] = cur;
+  store.setSettings({ projectRules: all });
+}
+function hookRunnerFor(s, cwd) {
+  return new HookRunner({
+    settings: store.getSettings(),
+    cwd,
+    home: os.homedir(),
+    k3Home: extensions.home,
+    extensions,
+    sessionId: s ? s.id : '',
+    transcriptPath: s ? path.join(store.sessionsDir, `${s.id}.json`) : '',
+    log: (e) => pushCapped(hookHistory, { sessionId: s ? s.id : null, ...e }, 300),
+  });
+}
+function agentSecurityServices(s, cwd) {
+  return {
+    protectedPaths: [app.getPath('userData')],
+    permissionLog: (e) => logPermission(s.id, e),
+    saveProjectRule,
+    hookRunner: hookRunnerFor(s, cwd),
+    lsp,
+  };
+}
+let quitting = false;
+const RESUME_TEXT =
+  '[K3 Labs] The previous run in this session was interrupted (K3 Labs closed or stopped while you were working). Continue the task from where it stopped. The last step may not have finished: check the current state of the files and commands before you carry on.';
 const pending = new Map(); // requestId -> { resolve, sessionId, kind }
+
+// What a session keeps between its runs while K3 Labs is open: "always allow" choices and rules,
+// subagent tasks (background ones keep running after a turn ends), file locks and instruction files
+// already shown to the agent.
+const runtimes = new Map();
+function runtimeFor(sessionId) {
+  let rt = runtimes.get(sessionId);
+  if (!rt) {
+    rt = { allowed: new Set(), rules: [] };
+    // A background task finished while no run was going: start one so the agent can act on it.
+    rt.onTaskDone = () => setImmediate(() => wakeForTasks(sessionId));
+    runtimes.set(sessionId, rt);
+  }
+  return rt;
+}
+function abortTasks(sessionId, silent = true) {
+  const rt = runtimes.get(sessionId);
+  if (!rt || !rt.tasks) return 0;
+  let n = 0;
+  for (const t of rt.tasks.values()) {
+    if (t.status === 'running' && t.ac) {
+      t.silent = silent;
+      t.ac.abort();
+      n++;
+    }
+  }
+  return n;
+}
+// Is this agent a background task (or one of its subagents)? Its approvals outlive the turn.
+function isBackgroundAgent(sessionId, agentId) {
+  const rt = runtimes.get(sessionId);
+  if (!rt || !rt.tasks || !agentId) return false;
+  for (const t of rt.tasks.values()) if (t.background && t.status === 'running' && (agentId === t.agent.id || agentId.startsWith(`${t.agent.id}>`))) return true;
+  return false;
+}
+function wakeForTasks(sessionId) {
+  if (runs.has(sessionId) || quitting) return; // a running agent picks the notices up itself
+  const rt = runtimes.get(sessionId);
+  if (!rt || !rt.taskNotices || !rt.taskNotices.some((n) => n.parentId === 'main')) return;
+  const s = store.loadSession(sessionId);
+  if (!s) return;
+  const mine = rt.taskNotices.filter((n) => n.parentId === 'main');
+  send('agent:event', { sessionId, type: 'notice', level: 'info', text: `Background task ${mine.map((n) => `"${n.rec.description}"`).join(', ')} finished. The agent is picking it up.` });
+  try {
+    // The notices stay queued: the new run starts with them, results included.
+    startRun(s, [], { taskWake: true });
+  } catch (e) {
+    send('agent:event', { sessionId, type: 'notice', level: 'error', text: e.message });
+  }
+}
 
 const RESOURCES = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'resources');
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  if (remote) remote.broadcast(channel, payload);
+  if (channel === 'agent:event' && payload) noteEvent(payload);
+}
+
+function sessionTitle(id) {
+  const r = runs.get(id);
+  if (r) return r.session.title;
+  try {
+    const s = store.loadSession(id);
+    return s ? s.title : 'Session';
+  } catch {
+    return 'Session';
+  }
+}
+
+// Things worth a phone notification: a run finished or failed, or the agent is waiting on you.
+function noteEvent(e) {
+  let kind = null;
+  let text = '';
+  if (e.type === 'run_end') {
+    if (e.stopReason === 'aborted') return;
+    kind = e.stopReason === 'error' ? 'error' : 'done';
+    text = kind === 'error' ? String(e.error || 'The run stopped with an error.') : String(e.text || '').replace(/\s+/g, ' ').trim() || 'Finished.';
+  } else if (e.type === 'approval_request') {
+    kind = 'approval';
+    text = `Approve ${e.toolName}${e.summary ? `: ${String(e.summary).slice(0, 120)}` : ''}?`;
+  } else if (e.type === 'ask_request') {
+    kind = 'question';
+    text = String(e.question || 'The agent has a question.');
+  } else return;
+  const n = { kind, sessionId: e.sessionId, title: sessionTitle(e.sessionId), text: text.slice(0, 220), at: Date.now(), requestId: e.requestId || null };
+  notes.push(n);
+  if (notes.length > 60) notes.shift();
+  if (remote) remote.broadcast('remote:notify', n);
 }
 
 // --------------------------------------------------------------- helpers
@@ -188,18 +357,24 @@ function expandSlash(text, cwd) {
 }
 
 // --------------------------------------------------------------- agent runs
-function startRun(s, blocks) {
+function startRun(s, blocks, opts = {}) {
   const settings = store.getSettings();
   const cfg = providerCfg(s.provider);
   if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error(`No API key set for ${cfg.name}. Add one in Settings → Providers.`);
   if (cfg.custom && !cfg.baseURL) throw new Error('The custom provider needs a base URL. Set it in Settings → Providers.');
   if (!s.model) throw new Error('Pick a model first.');
+  const caps = (((settings.providers || {})[s.provider] || {}).capabilities || {})[s.model];
+  const noTools = caps && (caps.tools === 'no' || caps.tools === 'unsupported');
   const limit = overLimit();
   if (limit) throw new Error(`You've reached today's spending limit of $${limit.toFixed(2)}. Raise it in Settings → Usage to keep going.`);
   const ac = new AbortController();
   const turnId = crypto.randomUUID();
   let saveTimer = null;
+  // After the run ends a background subagent can still send events; they must not save this
+  // run's (by then old) copy of the conversation over a newer one.
+  let ended = false;
   const persist = () => {
+    if (ended) return;
     s.messages = agent.messages;
     s.archive = agent.archive;
     s.todos = agent.todos;
@@ -207,26 +382,32 @@ function startRun(s, blocks) {
     store.saveSession(s);
   };
   const schedulePersist = () => {
+    if (ended) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(persist, 1500);
   };
   const emit = (e) => {
     if (e.type === 'call_usage') {
       const r = trackCost(e.model, e.usage, s.id, s);
+      telemetry.agentEvent({ ...e, cost: r.cost }, { sessionId: s.id, model: s.model });
       if (r.over && store.getSettings().stopAtLimit !== false && !ac.signal.aborted) {
         send('agent:event', { sessionId: s.id, type: 'notice', level: 'error', text: `Stopped: today's spending reached your $${r.limit.toFixed(2)} limit. Raise it in Settings → Usage to keep going.` });
         ac.abort();
+        abortTasks(s.id);
       }
       return;
     }
+    if (e.type === 'mode_changed' && e.agentId === 'main') s.permissionMode = e.mode;
+    telemetry.agentEvent(e, { sessionId: s.id, model: s.model });
     send('agent:event', { sessionId: s.id, ...e });
-    if (e.type === 'assistant_end' || e.type === 'tool_end' || e.type === 'compact_end') schedulePersist();
+    if (e.type === 'assistant_end' || e.type === 'tool_end' || e.type === 'compact_end' || e.type === 'mode_changed') schedulePersist();
   };
   const ask = (kind, req) =>
     new Promise((resolve) => {
       const requestId = crypto.randomUUID();
-      pending.set(requestId, { resolve, sessionId: s.id, kind });
-      send('agent:event', { sessionId: s.id, type: kind === 'approval' ? 'approval_request' : 'ask_request', requestId, ...req });
+      const event = { type: kind === 'approval' ? 'approval_request' : 'ask_request', requestId, ...req };
+      pending.set(requestId, { resolve, sessionId: s.id, kind, event, background: isBackgroundAgent(s.id, req.agentId) });
+      send('agent:event', { sessionId: s.id, ...event });
       if (win && !win.isFocused() && Notification.isSupported()) {
         new Notification({ title: 'K3 Labs needs you', body: kind === 'approval' ? `Approve ${req.toolName}?` : req.question }).show();
       }
@@ -239,23 +420,29 @@ function startRun(s, blocks) {
     effort: s.effort,
     permissionMode: s.permissionMode,
     settings,
-    services: { extensions, mcp, normalizeImage, browser, memory, backupTarget, checkpoint: (file) => checkpoints.record(s.id, turnId, file) },
+    services: { extensions, mcp, normalizeImage, browser, memory, backupTarget, checkpoint: (file) => checkpoints.record(s.id, turnId, file), ...agentSecurityServices(s, s.projectDir || os.homedir()) },
     hooks: { emit, requestApproval: (req) => ask('approval', req), askUser: (req) => ask('question', req) },
+    session: runtimeFor(s.id),
     messages: s.messages,
     archive: s.archive,
     todos: s.todos,
     lastContextTokens: s.contextTokens,
   });
   const blocker = powerSaveBlocker.start('prevent-app-suspension');
-  const run = { agent, ac, blocker, session: s };
+  if (noTools && !opts.taskWake) send('agent:event', { sessionId: s.id, type: 'notice', level: 'warn', text: `In its last check (Settings → Providers → Test), ${s.model} did not call tools${caps.toolsNote ? `: ${caps.toolsNote}` : '.'} K3 Labs needs tool calling to read files, edit and run commands, so pick another model if it only replies in text.` });
+  const run = { agent, ac, blocker, session: s, persist };
   runs.set(s.id, run);
+  // Saved as running until the run ends, so a crash or a quit mid-run can be offered for resuming.
+  s.runState = { running: true, since: Date.now(), turnId };
+  delete s.interrupted;
+  persist();
   send('agent:event', { sessionId: s.id, type: 'run_start', effort: s.effort, model: s.model, provider: s.provider, turnId });
   const started = Date.now();
   (async () => {
     let outcome;
     try {
       if (s.projectDir && s.projectDir !== mcpProject) await syncMcp(s.projectDir);
-      outcome = await agent.run(blocks, { signal: ac.signal, turnId });
+      outcome = await agent.run(blocks, { signal: ac.signal, turnId, sessionStart: opts.sessionStart });
     } catch (e) {
       outcome = { stopReason: 'error', error: e.message };
       // A failure after retries is already on screen as the retry line, now marked failed.
@@ -263,23 +450,27 @@ function startRun(s, blocks) {
     } finally {
       clearTimeout(saveTimer);
       s.usage = { input: (s.usage?.input || 0) + agent.totalUsage.input, output: (s.usage?.output || 0) + agent.totalUsage.output };
+      // Quitting K3 Labs mid-run leaves it marked as interrupted, to resume next time.
+      if (!quitting) s.runState = null;
       persist();
+      ended = true;
       runs.delete(s.id);
       if (powerSaveBlocker.isStarted(blocker)) powerSaveBlocker.stop(blocker);
       for (const [id, p] of pending) {
-        if (p.sessionId === s.id) {
+        if (p.sessionId === s.id && !p.background) {
           p.resolve(p.kind === 'approval' ? { decision: 'deny', feedback: 'The run was stopped.' } : null);
           pending.delete(id);
         }
       }
     }
     send('agent:event', { sessionId: s.id, type: 'run_end', ...outcome, elapsed: Date.now() - started, usage: s.usage, contextTokens: s.contextTokens });
+    telemetry.agentEvent({ type: 'run_end', stopReason: outcome.stopReason, elapsed: Date.now() - started }, { sessionId: s.id, model: s.model });
     if (win && !win.isFocused() && Notification.isSupported() && outcome.stopReason !== 'aborted') {
       new Notification({ title: outcome.stopReason === 'error' ? 'K3 Labs hit an error' : 'K3 Labs finished', body: s.title }).show();
     }
-    // messages typed while the agent was finishing start a new run
-    if (agent.pendingInjections.length && outcome.stopReason !== 'aborted') {
-      const queued = agent.takeInjections();
+    // messages typed while the agent was finishing start a new run, with any task notices
+    if ((agent.pendingInjections.length || agent.hasTaskNotices()) && outcome.stopReason !== 'aborted') {
+      const queued = [...agent.takeInjections(), ...agent.takeTaskNotices()];
       try {
         startRun(s, queued);
       } catch (e) {
@@ -290,15 +481,192 @@ function startRun(s, blocks) {
   return run;
 }
 
+// --------------------------------------------------------------- phone
+// Channels the phone may call: everything the desktop window can, except things that only make
+// sense on the PC itself (native file dialogs, restarting for an update, managing phones).
+const REMOTE_BLOCKED = new Set(['dialog:openFolder', 'dialog:openFiles', 'browser:layout', 'update:install', 'shell:openPath', 'shell:showItem', 'shell:openExternal', 'remote:info', 'remote:setEnabled', 'remote:pair', 'remote:revoke']);
+const remoteOnly = new Map();
+let remoteViewer = 0;
+
+function setupRemote() {
+  remote = new RemoteServer({
+    dir: path.join(app.getPath('userData'), 'phone'),
+    staticDir: path.join(__dirname, '..', 'dist'),
+    bridgeFile: path.join(__dirname, 'remote-bridge.js'),
+    allow: (ch) => remoteOnly.has(ch) || (handlers.has(ch) && !REMOTE_BLOCKED.has(ch)),
+    invoke: async (ch, args) => (remoteOnly.get(ch) || handlers.get(ch))(...args),
+    status: (after) => ({
+      items: notes.filter((n) => n.at > after),
+      running: [...runs.values()].map((r) => ({ id: r.session.id, title: r.session.title })),
+      waiting: pending.size,
+      now: Date.now(),
+    }),
+    onChange: () => {
+      if (win && !win.isDestroyed()) win.webContents.send('remote:changed');
+    },
+    log: (line) => console.log(`[phone] ${line}`),
+    acceptReports: !!process.env.K3_PHONE_TEST,
+    selfcheckFile: process.env.K3_PHONE_TEST ? path.join(__dirname, '..', 'scripts', 'phone-selfcheck.js') : null,
+  });
+  const rs = store.getSettings().remote || {};
+  if (rs.enabled) {
+    remote
+      .start(Number(rs.port) || 47821)
+      .then(() => {
+        // Phone test runs (scripts/phone-test.js): a pairing code that lasts the whole test, written
+        // where the test can bake it into the iPhone self-check build.
+        if (!process.env.K3_PHONE_TEST) return;
+        remote.newPairing();
+        remote.pairing.expires = Date.now() + 12 * 3600 * 1000;
+        fs.writeFileSync(path.join(app.getPath('userData'), 'phone', 'test-pairing.json'), JSON.stringify(remote.pairingInfo(), null, 2));
+        console.log('[phone] test pairing written');
+      })
+      .catch((e) => console.error(`[phone] ${e.message}`));
+  }
+}
+
+async function remoteInfo() {
+  const info = remote.info();
+  if (info.pairing) {
+    const QR = require('qrcode');
+    info.pairing.qr = await QR.toDataURL(info.pairing.link, { margin: 1, width: 360, errorCorrectionLevel: 'M', color: { dark: '#0b0b0c', light: '#ffffff' } });
+  }
+  return info;
+}
+
+function registerRemote(h) {
+  // Desktop side: Settings → Phone.
+  h('remote:info', () => remoteInfo());
+  h('remote:setEnabled', async (on, port) => {
+    const p = Math.max(1024, Math.min(65535, Number(port) || 47821));
+    store.setSettings({ remote: { enabled: !!on, port: p } });
+    if (on) await remote.start(p);
+    else await remote.stop();
+    return remoteInfo();
+  });
+  h('remote:pair', async () => {
+    if (!remote.server) throw new Error('Turn on phone access first.');
+    remote.newPairing();
+    return remoteInfo();
+  });
+  h('remote:revoke', (id) => {
+    remote.revoke(id);
+    return remoteInfo();
+  });
+
+  // Phone side: things the desktop does with native dialogs or by drawing over the window.
+  const r = (ch, fn) => remoteOnly.set(ch, fn);
+  r('remote:listDir', async (dir) => {
+    const home = os.homedir();
+    if (process.platform === 'win32' && dir === 'drives') {
+      const drives = [];
+      for (const L of 'CDEFGHIJKLMNOPQRSTUVWXYZ') if (fs.existsSync(`${L}:\\`)) drives.push(`${L}:\\`);
+      return { path: 'drives', parent: null, dirs: drives, home, recent: store.getSettings().recentProjects || [], absolute: true };
+    }
+    const p = dir ? path.resolve(String(dir)) : home;
+    const ents = await fs.promises.readdir(p, { withFileTypes: true });
+    const dirs = ents
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !e.name.startsWith('$') && !/^(node_modules|System Volume Information|AppData)$/i.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      .slice(0, 800);
+    const up = path.dirname(p);
+    return { path: p, parent: up !== p ? up : process.platform === 'win32' ? 'drives' : null, dirs, home, recent: store.getSettings().recentProjects || [], sep: path.sep };
+  });
+  r('remote:makeDir', async (parent, name) => {
+    const n = String(name || '').trim();
+    if (!n || /[\\/:*?"<>|]/.test(n) || n === '.' || n === '..') throw new Error('Use a folder name without \\ / : * ? " < > |');
+    const p = path.join(path.resolve(String(parent)), n);
+    await fs.promises.mkdir(p, { recursive: false });
+    return p;
+  });
+  r('remote:readFile', async (p) => {
+    const file = path.resolve(String(p));
+    const st = await fs.promises.stat(file);
+    if (!st.isFile()) throw new Error('That is not a file.');
+    const fd = await fs.promises.open(file, 'r');
+    try {
+      const len = Math.min(st.size, 512 * 1024);
+      const buf = Buffer.alloc(len);
+      await fd.read(buf, 0, len, 0);
+      if (buf.includes(0)) return { path: file, size: st.size, binary: true };
+      return { path: file, size: st.size, text: buf.toString('utf8'), truncated: st.size > len };
+    } finally {
+      await fd.close();
+    }
+  });
+  // The live browser: the phone gets pictures of the page, and sends taps and typing when you
+  // have taken control.
+  r('remote:browserShot', async () => {
+    const wc = browser.wc;
+    if (!wc) return null;
+    remoteViewer = Date.now();
+    browser.setRemoteViewing(true);
+    const img = await wc.capturePage();
+    if (img.isEmpty()) return { empty: true };
+    const { width, height } = img.getSize();
+    const scaled = width > 960 ? img.resize({ width: 960, quality: 'good' }) : img;
+    return { data: scaled.toJPEG(62).toString('base64'), width, height };
+  });
+  const userOnly = () => {
+    if (browser.control !== 'user') throw new Error('Take control of the browser first.');
+    const wc = browser.wc;
+    if (!wc) throw new Error('The browser is closed.');
+    return wc;
+  };
+  r('remote:browserTap', async (fx, fy) => {
+    const wc = userOnly();
+    const b = browser.view.getBounds();
+    const z = wc.getZoomFactor() || 1;
+    await browser.clickAt(Math.max(0, Math.min(1, Number(fx))) * (b.width / z), Math.max(0, Math.min(1, Number(fy))) * (b.height / z));
+    return true;
+  });
+  r('remote:browserType', (text) => {
+    userOnly().insertText(String(text || ''));
+    return true;
+  });
+  r('remote:browserKey', (key) => {
+    userOnly();
+    browser.pressKey(String(key || 'Enter'));
+    return true;
+  });
+  r('remote:browserScroll', (dy) => {
+    const wc = userOnly();
+    const b = browser.view.getBounds();
+    wc.sendInputEvent({ type: 'mouseWheel', x: Math.round(b.width / 2), y: Math.round(b.height / 2), deltaX: 0, deltaY: -Number(dy) || 0 });
+    return true;
+  });
+  setInterval(() => {
+    if (remoteViewer && Date.now() - remoteViewer > 6000) {
+      remoteViewer = 0;
+      if (browser) browser.setRemoteViewing(false);
+    }
+  }, 2000);
+}
+
 // --------------------------------------------------------------- IPC
 function registerIpc() {
-  const h = (ch, fn) => ipcMain.handle(ch, async (_e, ...args) => fn(...args));
+  // Only K3 Labs' own window may call these: never a page in the agent's browser, an iframe or
+  // any other web content. (Paired phones call the same handlers through the phone server.)
+  const trustedSender = (e) => {
+    const frame = e.senderFrame;
+    if (!win || e.sender !== win.webContents || !frame || frame.parent) return false;
+    return /^file:\/\//i.test(frame.url || '');
+  };
+  const h = (ch, fn) => {
+    handlers.set(ch, fn);
+    ipcMain.handle(ch, async (e, ...args) => {
+      if (!trustedSender(e)) throw new Error(`Blocked IPC call to ${ch} from an untrusted page.`);
+      return fn(...args);
+    });
+  };
 
   updater.register(h);
   h('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
     home: extensions.home,
+    userHome: os.homedir(),
     userData: app.getPath('userData'),
     shell: detectShell(store.getSettings().shell).label,
     encrypted: store.encrypted,
@@ -353,19 +721,73 @@ function registerIpc() {
   h('provider:test', async (providerId, model) => {
     const cfg = providerCfg(providerId);
     if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error('No API key saved for this provider yet.');
-    const t0 = Date.now();
-    const r = await getAdapter(cfg.api).streamTurn({
-      cfg,
-      model,
-      system: 'You are a connection test. Reply with exactly: OK',
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }] }],
-      tools: [],
-      effort: 'light',
-      settings: { webSearch: false },
-      onEvent: () => {},
+    // Also checks tool calling, and remembers what it found for this model.
+    const r = await checkModel(cfg, model);
+    const caps = { ...(((store.getSettings().providers || {})[providerId] || {}).capabilities || {}) };
+    caps[model] = { tools: r.tools, toolsNote: r.toolsNote || null, ms: r.ms, checkedAt: Date.now() };
+    store.setSettings({ providers: { [providerId]: { capabilities: caps } } });
+    return r;
+  });
+
+  h('telemetry:status', () => telemetry.status());
+  h('telemetry:test', async () => {
+    try {
+      return await telemetry.test();
+    } catch (e) {
+      return { ok: false, error: e.name === 'AbortError' ? 'The collector did not answer in 10 seconds.' : e.message };
+    }
+  });
+  h('schedules:list', () => {
+    const now = new Date();
+    return (store.getSettings().schedules || []).map((s) => {
+      let next = null;
+      try {
+        next = s.enabled ? scheduler.nextRun(s.cron, now)?.getTime() || null : null;
+      } catch {
+        /* shown as invalid */
+      }
+      return { ...s, describe: scheduler.describe(s.cron), next, running: !!(scheduleRuns.get(s.id) && runs.has(scheduleRuns.get(s.id))) };
     });
-    const text = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-    return { ok: true, text: text.slice(0, 200), ms: Date.now() - t0, model: r.model };
+  });
+  h('schedules:describe', (cron) => {
+    try {
+      scheduler.parseCron(cron);
+      return { ok: true, text: scheduler.describe(cron), next: scheduler.nextRun(cron)?.getTime() || null };
+    } catch (e) {
+      return { ok: false, text: e.message };
+    }
+  });
+  h('schedules:save', (sched) => {
+    const name = String(sched.name || '').trim().slice(0, 80);
+    const prompt = String(sched.prompt || '').trim();
+    const cron = String(sched.cron || '').trim();
+    const projectDir = String(sched.projectDir || '').trim();
+    if (!prompt) throw new Error('Write what the task should do.');
+    if (!projectDir || !fs.existsSync(projectDir) || !fs.statSync(projectDir).isDirectory()) throw new Error('Pick the project folder the task runs in.');
+    scheduler.parseCron(cron);
+    const permissionMode = MODES.includes(sched.permissionMode) ? sched.permissionMode : 'ask';
+    const list = store.getSettings().schedules || [];
+    const now = Date.now();
+    const old = sched.id && list.find((s) => s.id === sched.id);
+    const rec = { ...(old || { id: crypto.randomUUID(), createdAt: now }), name: name || prompt.split('\n')[0].slice(0, 60), prompt, cron, projectDir, permissionMode, enabled: sched.enabled !== false, lastChecked: now };
+    saveSchedules(old ? list.map((s) => (s.id === old.id ? rec : s)) : [...list, rec]);
+    rememberProject(projectDir);
+    return rec;
+  });
+  h('schedules:toggle', (id, on) => {
+    const list = store.getSettings().schedules || [];
+    saveSchedules(list.map((s) => (s.id === id ? { ...s, enabled: !!on, lastChecked: Date.now() } : s)));
+  });
+  h('schedules:delete', (id) => {
+    saveSchedules((store.getSettings().schedules || []).filter((s) => s.id !== id));
+  });
+  h('schedules:runNow', (id) => {
+    const list = store.getSettings().schedules || [];
+    const s = list.find((x) => x.id === id);
+    if (!s) throw new Error('That schedule no longer exists.');
+    const sid = runSchedule(s, 'manual');
+    saveSchedules(list.map((x) => (x.id === id ? { ...x, lastRun: Date.now(), lastSessionId: sid, lastError: null } : x)));
+    return sid;
   });
 
   h('dialog:openFolder', async () => {
@@ -400,15 +822,34 @@ function registerIpc() {
     return markAttachment(dataToBlocks(item));
   });
 
-  h('sessions:list', () => store.listSessions());
+  h('sessions:list', () => store.listSessions().map((s) => (runs.has(s.id) ? { ...s, running: true } : s)));
   h('sessions:load', (id) => {
     const s = store.loadSession(id);
-    if (s) s.running = runs.has(id);
+    const r = runs.get(id);
+    if (s) s.running = !!r;
+    // Saved as running but not running now: K3 Labs closed or crashed during the run.
+    if (s) s.interrupted = !r && !!(s.runState && s.runState.running);
+    // A running session's newest messages are still in memory; the file lags a little behind.
+    if (s && r) {
+      s.messages = r.agent.messages;
+      s.archive = r.agent.archive;
+      s.todos = r.agent.todos;
+      // approvals and questions still waiting, so whichever screen opens the session can answer them
+      s.pendingRequests = [...pending.values()].filter((p) => p.sessionId === id).map((p) => p.event);
+    }
     return s;
   });
   h('sessions:delete', (id) => {
     const r = runs.get(id);
     if (r) r.ac.abort();
+    abortTasks(id);
+    runtimes.delete(id);
+    const gone = store.loadSession(id);
+    if (gone) {
+      // SessionEnd hooks run in the background; the session is deleted either way.
+      const hr = hookRunnerFor(gone, gone.projectDir || os.homedir());
+      if (hr.has('SessionEnd')) hr.run('SessionEnd', { reason: 'delete' }, { matchValue: 'delete' }).catch(() => {});
+    }
     store.deleteSession(id);
     try {
       checkpoints.deleteSession(id);
@@ -426,6 +867,18 @@ function registerIpc() {
       r.session.titleSource = 'user';
     }
     return t;
+  });
+  // A copy of a session to try another direction; the original is left as it is.
+  h('sessions:fork', (id) => {
+    const src = store.loadSession(id);
+    if (!src) throw new Error('That session no longer exists.');
+    const r = runs.get(id);
+    const now = Date.now();
+    const copy = JSON.parse(JSON.stringify({ ...src, ...(r ? { messages: r.agent.messages, archive: r.agent.archive, todos: r.agent.todos } : {}) }));
+    delete copy.runState;
+    const fork = { ...copy, id: crypto.randomUUID(), title: `${src.title.replace(/ \(fork( \d+)?\)$/, '')} (fork)`, titleSource: 'user', forkedFrom: id, createdAt: now, updatedAt: now };
+    store.saveSession(fork);
+    return { id: fork.id, title: fork.title };
   });
   h('sessions:update', (id, patch) => {
     const r = runs.get(id);
@@ -454,12 +907,29 @@ function registerIpc() {
     let s = req.sessionId ? store.loadSession(req.sessionId) : null;
     const running = s && runs.get(s.id);
     const cwd = req.projectDir || (s && s.projectDir) || null;
-    const text = expandSlash(String(req.text || ''), cwd);
+    let text = expandSlash(String(req.text || ''), cwd);
+    // An MCP prompt used as a slash command: /mcp__server__prompt args
+    const mp = /^\/(mcp__[\w.-]+)\s*([\s\S]*)$/.exec(text.trim());
+    if (mp && mcp) {
+      const filled = await mcp.expandPrompt(mp[1], mp[2]);
+      if (filled != null) text = filled;
+    }
+    // Other windows (the desktop, a phone) showing this session add the message too.
+    const echo = (sid, queued) =>
+      send('agent:event', { sessionId: sid, type: 'user_echo', clientId: req.clientId || null, text: String(req.display != null ? req.display : req.text || ''), attachments: (req.attachments || []).map((a) => ({ name: a.name, kind: a.kind })), queued, queueId: req.queueId || null });
     if (running) {
-      if (text.trim()) running.agent.inject(text, req.queueId);
+      if (text.trim()) {
+        echo(s.id, true);
+        running.agent.inject(text, req.queueId);
+      }
       return { sessionId: s.id, injected: true };
     }
-    if (!s) s = store.newSession({ projectDir: cwd, title: titleFrom(req.text), provider: req.provider || settings.provider, model: req.model || settings.model, effort: req.effort || settings.effort, permissionMode: req.permissionMode || settings.permissionMode });
+    const existing = !!s;
+    if (!s) {
+      s = store.newSession({ projectDir: cwd, title: titleFrom(req.text), provider: req.provider || settings.provider, model: req.model || settings.model, effort: req.effort || settings.effort, permissionMode: req.permissionMode || settings.permissionMode });
+      telemetry.sessionStart({ kind: 'interactive' });
+    }
+    if (text.trim()) telemetry.prompt(text, { sessionId: s.id });
     Object.assign(s, pick(req, ['provider', 'model', 'effort', 'permissionMode']));
     if (req.projectDir) s.projectDir = req.projectDir;
     let fresh = false;
@@ -472,7 +942,9 @@ function registerIpc() {
     if (text.trim()) blocks.push({ type: 'text', text });
     if (!blocks.length) throw new Error('Nothing to send.');
     store.saveSession(s);
+    if (existing) echo(s.id, false);
     startRun(s, blocks);
+    if (!existing) send('sessions:changed', { id: s.id, title: s.title });
     if (fresh && !/^\/\w/.test(req.text.trim())) summarizeTitle(s, req.text);
     return { sessionId: s.id };
   });
@@ -596,6 +1068,110 @@ function registerIpc() {
     const r = runs.get(sessionId);
     if (r) r.ac.abort();
   });
+  // ---------------------------------------------------------------- permissions and hooks
+  const projectPermissionInfo = (cwd) => {
+    const settings = store.getSettings();
+    const dir = cwd || settings.lastProject || null;
+    const rules = permissions.loadRules({ settings, cwd: dir || os.homedir(), home: os.homedir(), k3Home: extensions.home });
+    const files = permissions.settingsFiles({ cwd: dir || os.homedir(), home: os.homedir(), k3Home: extensions.home, claudeCompat: settings.claudeCompat !== false }).map((f) => ({ ...f, exists: fs.existsSync(f.file) }));
+    const strip = (list) => list.map((r) => ({ rule: r.raw, source: r.source }));
+    return {
+      project: dir,
+      trusted: dir ? permissions.isTrusted(settings, dir) : false,
+      user: settings.permissions || { allow: [], deny: [], ask: [] },
+      saved: (settings.projectRules || {})[permissions.norm(dir || '')] || { allow: [] },
+      effective: { allow: strip(rules.allow), deny: strip(rules.deny), ask: strip(rules.ask) },
+      untrustedAllow: rules.untrustedAllow,
+      files,
+      passthrough: settings.shellEnvPassthrough || [],
+    };
+  };
+  h('permissions:get', (cwd) => projectPermissionInfo(cwd));
+  h('permissions:set', (patch) => {
+    const clean = (list) => [...new Set((Array.isArray(list) ? list : []).map((x) => String(x).trim()).filter((x) => permissions.parseRule(x)))];
+    const cur = store.getSettings().permissions || {};
+    store.setSettings({ permissions: { allow: clean(patch.allow != null ? patch.allow : cur.allow), deny: clean(patch.deny != null ? patch.deny : cur.deny), ask: clean(patch.ask != null ? patch.ask : cur.ask) } });
+    if (Array.isArray(patch.passthrough)) store.setSettings({ shellEnvPassthrough: patch.passthrough.map((x) => String(x).trim()).filter((x) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(x)) });
+    for (const r of runs.values()) r.agent._rules = null;
+    return projectPermissionInfo(patch.cwd);
+  });
+  h('permissions:removeSaved', (cwd, rule) => {
+    const settings = store.getSettings();
+    const key = permissions.norm(cwd || '');
+    const all = { ...(settings.projectRules || {}) };
+    if (all[key]) all[key] = { ...all[key], allow: (all[key].allow || []).filter((x) => x !== rule) };
+    store.setSettings({ projectRules: all });
+    for (const r of runs.values()) r.agent._rules = null;
+    return projectPermissionInfo(cwd);
+  });
+  h('permissions:history', () => readPermissionLog(300).reverse());
+  h('permissions:check', (cwd, toolName, input) => {
+    const settings = store.getSettings();
+    const dir = cwd || os.homedir();
+    const rules = permissions.loadRules({ settings, cwd: dir, home: os.homedir(), k3Home: extensions.home });
+    return permissions.evaluate({ toolName: String(toolName), input: input || {}, rules, cwd: dir, home: os.homedir(), k3Home: extensions.home, protectedPaths: [app.getPath('userData')] });
+  });
+  // Trusting a project turns on its own allow rules and hooks (they can run commands).
+  h('project:trust', (cwd, on) => {
+    if (!cwd) throw new Error('Open a project folder first.');
+    const settings = store.getSettings();
+    const list = (settings.trustedProjects || []).filter((p) => !permissions.sameDir(p, cwd));
+    if (on) list.push(cwd);
+    store.setSettings({ trustedProjects: list });
+    for (const r of runs.values()) r.agent._rules = null;
+    return projectPermissionInfo(cwd);
+  });
+  h('hooks:list', (cwd) => {
+    const settings = store.getSettings();
+    const dir = cwd || settings.lastProject || os.homedir();
+    return { project: dir, trusted: permissions.isTrusted(settings, dir), user: settings.hooks || {}, hooks: loadHooks({ settings, cwd: dir, home: os.homedir(), k3Home: extensions.home, extensions }) };
+  });
+  h('hooks:setUser', (hooksObj) => {
+    if (hooksObj != null && (typeof hooksObj !== 'object' || Array.isArray(hooksObj))) throw new Error('Hooks must be a JSON object like {"PreToolUse": [...]}');
+    store.setSettings({ hooks: hooksObj || {} });
+    return true;
+  });
+  h('hooks:history', () => hookHistory.slice().reverse());
+
+  // Stop one tool call (a slow command, a subagent) and let the run carry on.
+  h('agent:cancelTool', (sessionId, toolUseId) => {
+    // Through the session's runtime, so a background subagent's tool can be stopped between turns.
+    const rt = runtimes.get(sessionId);
+    const c = rt && rt.toolAborts && rt.toolAborts.get(String(toolUseId));
+    if (!c) return false;
+    c.cancelledByUser = true;
+    c.abort();
+    return true;
+  });
+  // Subagent tasks of a session, and stopping one (the agent is told the user stopped it).
+  h('agent:tasks', (sessionId) => {
+    const rt = runtimes.get(sessionId);
+    if (!rt || !rt.tasks) return [];
+    return [...rt.tasks.values()].map((t) => ({ id: t.id, description: t.description, type: t.type, status: t.status, background: !!t.background, started: t.started, ended: t.ended, turns: t.turns || 0, model: t.agent.model, toolUseId: t.toolUseId }));
+  });
+  h('agent:stopTask', (sessionId, taskId) => {
+    const rt = runtimes.get(sessionId);
+    const t = rt && rt.tasks && rt.tasks.get(String(taskId));
+    if (!t || t.status !== 'running') return false;
+    t.stoppedByUser = true;
+    t.ac.abort();
+    return true;
+  });
+  // A run cut off when K3 Labs closed: carry on from where it stopped, or dismiss the offer.
+  h('agent:resume', (sessionId, opts) => {
+    if (runs.has(sessionId)) return { running: true };
+    const s = store.loadSession(sessionId);
+    if (!s) throw new Error('That session no longer exists.');
+    s.runState = null;
+    if (opts && opts.dismiss) {
+      store.saveSession(s);
+      return { dismissed: true };
+    }
+    store.saveSession(s);
+    send('agent:event', { sessionId: s.id, type: 'user_echo', clientId: null, text: 'Resume the interrupted run', attachments: [], queued: false });
+    startRun(s, [{ type: 'text', text: RESUME_TEXT }], { sessionStart: 'resume' });
+    return { resumed: true };
+  });
   h('agent:respond', (requestId, response) => {
     const p = pending.get(requestId);
     if (!p) return false;
@@ -604,18 +1180,40 @@ function registerIpc() {
     send('agent:event', { sessionId: p.sessionId, type: 'request_resolved', requestId, response });
     return true;
   });
-  h('agent:compact', async (sessionId) => {
+  h('agent:compact', async (sessionId, instructions) => {
     if (runs.has(sessionId)) throw new Error('Wait for the current run to finish before compacting.');
     const s = store.loadSession(sessionId);
     if (!s || s.messages.length < 2) throw new Error('Nothing to compact yet.');
     const cfg = providerCfg(s.provider);
-    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp }, hooks: { emit: (e) => (e.type === 'call_usage' ? trackCost(e.model, e.usage, sessionId, s) : send('agent:event', { sessionId, ...e })) }, messages: s.messages, archive: s.archive, todos: s.todos });
-    const summary = await agent.compact(new AbortController().signal, { continuing: false });
+    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp, ...agentSecurityServices(s, s.projectDir || os.homedir()) }, hooks: { emit: (e) => (e.type === 'call_usage' ? trackCost(e.model, e.usage, sessionId, s) : send('agent:event', { sessionId, ...e })) }, messages: s.messages, archive: s.archive, todos: s.todos });
+    const summary = await agent.compact(new AbortController().signal, { continuing: false, trigger: 'manual', instructions: String(instructions || '') });
     s.messages = agent.messages;
     s.archive = agent.archive;
     s.contextTokens = agent.lastContextTokens;
     store.saveSession(s);
     return summary;
+  });
+
+  // Where the context goes, for the Workspace panel. Works for a draft too (no session yet).
+  h('context:inspect', (req = {}) => {
+    const s = req.sessionId ? store.loadSession(req.sessionId) : null;
+    const providerId = (s && s.provider) || req.provider;
+    const cwd = (s && s.projectDir) || req.projectDir || os.homedir();
+    const cfg = providerCfg(providerId);
+    const agent = new Agent({
+      cwd,
+      cfg,
+      model: (s && s.model) || req.model || '',
+      effort: (s && s.effort) || req.effort,
+      permissionMode: (s && s.permissionMode) || req.mode,
+      settings: store.getSettings(),
+      services: { extensions, mcp, memory, ...agentSecurityServices(s || { id: null }, cwd) },
+      hooks: { emit: () => {} },
+      messages: s ? s.messages : [],
+      todos: s ? s.todos : [],
+      lastContextTokens: s ? s.contextTokens : 0,
+    });
+    return agent.contextReport();
   });
 
   h('voice:transcribe', async (arrayBuffer, mimeType) => {
@@ -637,16 +1235,25 @@ function registerIpc() {
   h('commands:list', (cwd) => {
     const builtins = [
       { name: 'clear', description: 'Start a new session', builtin: true },
-      { name: 'compact', description: 'Summarize the conversation to free up context', builtin: true },
+      { name: 'compact', description: 'Summarize the conversation to free up context; add what the summary should keep', argumentHint: '[focus]', builtin: true },
+      { name: 'fork', description: 'Copy this session into a new one to try another direction; this one stays as it is', builtin: true },
       { name: 'btw', description: 'Ask a quick side question; the agent keeps working', argumentHint: '<question>', builtin: true },
       { name: 'init', description: 'Analyze this project and write a K3.md guide for the agent', builtin: true },
       { name: 'help', description: 'Show what K3 Labs can do', builtin: true },
     ];
     const cmds = extensions.commands(cwd).map((c) => ({ name: c.name, description: c.description, argumentHint: c.argumentHint, source: c.source }));
     const skills = extensions.skills(cwd).map((s) => ({ name: s.name, description: s.description, source: `skill · ${s.source}`, skill: true }));
-    return [...builtins, ...cmds, ...skills];
+    const prompts = mcp ? mcp.promptCommands().map((p) => ({ name: p.name, description: p.description, argumentHint: p.argumentHint, source: `MCP · ${p.server}` })) : [];
+    return [...builtins, ...cmds, ...skills, ...prompts];
   });
-  h('agents:list', (cwd) => extensions.agents(cwd).map(({ prompt, ...rest }) => rest));
+  h('agents:list', (cwd) => extensions.agents(cwd).map((a) => ({ ...a, prompt: (a.prompt || '').slice(0, 4000) })));
+  h('agents:save', (spec, cwd) => extensions.saveAgent(spec || {}, cwd || null));
+  // Removing a definition moves its file to the Recycle Bin.
+  h('agents:remove', async (file, cwd) => {
+    if (!extensions.isAgentFile(file, cwd || null)) throw new Error('That is not a subagent definition file.');
+    await shell.trashItem(path.resolve(file));
+    return true;
+  });
 
   h('plugins:list', () => extensions.plugins().map(({ manifest, ...p }) => p));
   h('plugins:toggle', async (name, enabled) => {
@@ -718,10 +1325,58 @@ function registerIpc() {
   });
   h('browser:close', () => browser.close());
 
+  registerRemote(h);
   h('shell:openPath', (p) => shell.openPath(p));
   h('shell:openExternal', (url) => (/^https?:\/\//.test(url) ? shell.openExternal(url) : null));
   h('shell:showItem', (p) => shell.showItemInFolder(p));
   h('util:contextWindow', (model) => contextWindowFor(model, store.getSettings().contextWindow));
+  // Code intelligence: which language servers this project can use, and which are running.
+  h('lsp:status', (dir) => {
+    const settings = store.getSettings();
+    const cwd = dir || settings.lastProject || os.homedir();
+    const running = lsp.status();
+    return {
+      enabled: settings.lsp !== false,
+      diagnostics: settings.lspDiagnostics !== false,
+      trusted: permissions.isTrusted(settings, cwd),
+      servers: lsp.servers(cwd).map((s) => {
+        const r = running.find((x) => x.name === s.name && x.root === cwd);
+        return { name: s.name, source: s.source, command: s.command, installed: s.installed, extensions: Object.keys(s.extensionToLanguage || {}), state: r ? r.state : null, error: r ? r.error : null };
+      }),
+    };
+  });
+  // Git: the Changes section of the Workspace panel, and worktree sessions.
+  const gitDir = (dir) => {
+    if (!dir || typeof dir !== 'string' || !fs.existsSync(dir)) throw new Error('Choose a project folder first.');
+    return dir;
+  };
+  const strList = (a) => (Array.isArray(a) ? a.map(String).filter((p) => p && !p.startsWith('-')) : []);
+  h('git:status', (dir) => (dir && fs.existsSync(dir) ? gitTools.status(dir) : { repo: false }));
+  h('git:diff', (dir, file, staged) => gitTools.fileDiff(gitDir(dir), String(file), { staged: !!staged }));
+  h('git:stage', (dir, files) => gitTools.stage(gitDir(dir), strList(files)));
+  h('git:unstage', (dir, files) => gitTools.unstage(gitDir(dir), strList(files)));
+  h('git:commit', (dir, message, all) => gitTools.commit(gitDir(dir), String(message || ''), { all: !!all }));
+  h('git:push', (dir) => gitTools.push(gitDir(dir)));
+  h('git:log', (dir, n) => gitTools.log(gitDir(dir), Math.min(Math.max(Number(n) || 8, 1), 50)));
+  h('git:worktrees', async (dir) => {
+    const list = await gitTools.listWorktrees(gitDir(dir));
+    const sessions = store.listSessions();
+    return list.map((w) => ({ ...w, sessions: sessions.filter((s) => s.projectDir && path.resolve(s.projectDir).toLowerCase() === path.resolve(w.path).toLowerCase()).length }));
+  });
+  h('git:worktreeCreate', async (dir, name) => {
+    const wt = await gitTools.createWorktree(gitDir(dir), String(name || ''), { branchPrefix: store.getSettings().worktreeBranchPrefix || 'k3/' });
+    rememberProject(wt.path);
+    return wt;
+  });
+  h('git:worktreeRemove', async (dir, wtPath, force) => {
+    // Never the folder a running session works in.
+    for (const r of runs.values()) if (r.session.projectDir && path.resolve(r.session.projectDir).toLowerCase() === path.resolve(String(wtPath)).toLowerCase()) throw new Error('A session is working in that worktree. Stop it first.');
+    return gitTools.removeWorktree(gitDir(dir), String(wtPath), { force: !!force, deleteBranch: false });
+  });
+  h('lsp:stopAll', () => {
+    lsp.stopAll();
+    return true;
+  });
 }
 
 // Branch and change count for the panel. Quiet when the folder is not a git repo.
@@ -821,21 +1476,111 @@ app.whenReady().then(async () => {
   memory = new ProjectMemory(path.join(app.getPath('userData'), 'memory'));
   extensions = new Extensions({ home: process.env.K3_HOME || path.join(os.homedir(), '.k3labs'), builtinPluginsDir: path.join(RESOURCES, 'plugins'), getSettings: () => store.getSettings() });
   mcp = new McpManager({ onChange: () => send('mcp:changed', mcp.status()) });
+  lsp = new LspManager({ getSettings: () => store.getSettings(), extensions, isTrusted: (dir) => permissions.isTrusted(store.getSettings(), dir) });
+  telemetry = new Telemetry({ getSettings: () => store.getSettings(), version: app.getVersion(), surface: 'desktop' });
   const media = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write', 'notifications', 'fullscreen']);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(media.has(permission)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => media.has(permission));
   registerIpc();
+  setupRemote();
   buildMenu();
   createWindow();
   browser = new BrowserController({ getWin: () => win, emit: send });
   updater.init({ app, emit: send, selftest: SELFTEST });
   syncMcp(store.getSettings().lastProject).catch(() => {});
-  if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app, browser });
+  if (!SELFTEST || process.env.K3_SELFTEST_SCHEDULER) startScheduler();
+  if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app, browser, checkSchedules });
 });
 
+// Scheduled tasks run while K3 Labs is open. A schedule whose time passed while it was closed runs
+// once when it next opens. Each run is a new session in the schedule's project, with the schedule's
+// own permission mode: steps that need approval wait for it like any other session.
+const MODES = ['plan', 'ask', 'acceptEdits', 'auto'];
+let scheduleTimer = null;
+const scheduleRuns = new Map(); // schedule id -> session id while running
+
+function saveSchedules(list) {
+  store.setSettings({ schedules: list });
+  send('schedules:changed', null);
+}
+
+function runSchedule(sched, reason = 'scheduled') {
+  const prev = scheduleRuns.get(sched.id);
+  if (prev && runs.has(prev)) throw new Error('Its last run is still working.');
+  const settings = store.getSettings();
+  if (!sched.projectDir || !fs.existsSync(sched.projectDir)) throw new Error(`The folder ${sched.projectDir || '(none)'} no longer exists.`);
+  const s = store.newSession({
+    projectDir: sched.projectDir,
+    title: `${sched.name || 'Scheduled task'} · ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
+    titleSource: 'user',
+    provider: sched.provider || settings.provider,
+    model: sched.model || settings.model,
+    effort: sched.effort || settings.effort,
+    permissionMode: MODES.includes(sched.permissionMode) ? sched.permissionMode : 'ask',
+    scheduleId: sched.id,
+  });
+  store.saveSession(s);
+  telemetry.sessionStart({ kind: 'scheduled' });
+  const head = `[K3 Labs] This is a scheduled task ("${sched.name || 'Scheduled task'}", ${scheduler.describe(sched.cron).toLowerCase()}), started ${reason === 'manual' ? 'by hand from Settings' : 'by its schedule'}. No one may be watching: do the work, then finish with a short report of what you did and found.`;
+  startRun(s, [{ type: 'text', text: `${head}\n\n${sched.prompt}` }]);
+  scheduleRuns.set(sched.id, s.id);
+  send('sessions:changed', { id: s.id, title: s.title });
+  if (Notification.isSupported()) new Notification({ title: 'K3 Labs started a scheduled task', body: sched.name || sched.prompt.slice(0, 80) }).show();
+  return s.id;
+}
+
+function checkSchedules() {
+  const list = store.getSettings().schedules || [];
+  if (!list.length) return;
+  const now = new Date();
+  const due = scheduler.dueSchedules(list, now);
+  const byId = new Map(due.map((d) => [d.schedule.id, d]));
+  let changed = false;
+  const next = list.map((s) => {
+    if (!s.enabled) return s;
+    const d = byId.get(s.id);
+    if (!d) return s.lastChecked ? s : ((changed = true), { ...s, lastChecked: now.getTime() });
+    changed = true;
+    try {
+      const sid = runSchedule(s);
+      return { ...s, lastChecked: now.getTime(), lastRun: now.getTime(), lastSessionId: sid, lastError: null };
+    } catch (e) {
+      return { ...s, lastChecked: now.getTime(), lastRun: now.getTime(), lastError: e.message };
+    }
+  });
+  if (changed) saveSchedules(next);
+}
+
+function startScheduler() {
+  clearInterval(scheduleTimer);
+  scheduleTimer = setInterval(() => {
+    try {
+      checkSchedules();
+    } catch {
+      /* checked again next time */
+    }
+  }, 30000);
+  setTimeout(checkSchedules, 5000);
+}
+
 app.on('window-all-closed', () => {
+  clearInterval(scheduleTimer);
+  if (telemetry) telemetry.flush().catch(() => {});
+  if (remote) remote.stop().catch(() => {});
+  // Save running sessions as they are, marked interrupted, before stopping them.
+  quitting = true;
+  for (const r of runs.values()) {
+    try {
+      r.session.runState = { ...(r.session.runState || {}), running: true, reason: 'quit' };
+      r.persist();
+    } catch {
+      /* best effort */
+    }
+  }
   for (const r of runs.values()) r.ac.abort();
+  for (const id of runtimes.keys()) abortTasks(id);
   killAllBackground();
   if (mcp) mcp.closeAll().catch(() => {});
+  if (lsp) lsp.stopAll();
   app.quit();
 });

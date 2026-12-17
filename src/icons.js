@@ -13,7 +13,23 @@ function make(Component, name) {
 }
 
 export const Archive = make(L.Archive, 'Archive');
+export const ClipboardCheck = make(L.ClipboardCheck, 'ClipboardCheck');
+export const CircleStop = make(L.CircleStop, 'CircleStop');
+export const History = make(L.History, 'History');
+export const GitCommit = make(L.GitCommit, 'GitCommit');
+export const Layers = make(L.Layers, 'Layers');
+export const Webhook = make(L.Webhook, 'Webhook');
+export const Users = make(L.Users, 'Users');
+export const Activity = make(L.Activity, 'Activity');
+export const Timer = make(L.Timer, 'Timer');
+export const Shield = make(L.Shield, 'Shield');
 export const ArrowUp = make(L.ArrowUp, 'ArrowUp');
+export const ArrowDown = make(L.ArrowDown, 'ArrowDown');
+export const CornerDownLeft = make(L.CornerDownLeft, 'CornerDownLeft');
+export const FolderPlus = make(L.FolderPlus, 'FolderPlus');
+export const Home = make(L.Home, 'Home');
+export const QrCode = make(L.QrCode, 'QrCode');
+export const Smartphone = make(L.Smartphone, 'Smartphone');
 export const AudioLines = make(L.AudioLines, 'AudioLines');
 export const BookOpen = make(L.BookOpen, 'BookOpen');
 export const Bot = make(L.Bot, 'Bot');
@@ -87,3 +103,10 @@ export const PanelRightClose = make(L.PanelRightClose, 'PanelRightClose');
 export const PanelRightOpen = make(L.PanelRightOpen, 'PanelRightOpen');
 export const Shrink = make(L.Shrink, 'Shrink');
 export const Terminal = make(L.Terminal, 'Terminal');
+export const Minus = make(L.Minus, 'Minus');
+export const GitFork = make(L.GitFork, 'GitFork');
+export const CloudUpload = make(L.CloudUpload, 'CloudUpload');
+export const NotebookPen = make(L.NotebookPen, 'NotebookPen');
+export const Files = make(L.Files, 'Files');
+export const Braces = make(L.Braces, 'Braces');
+export const CalendarClock = make(L.CalendarClock, 'CalendarClock');
