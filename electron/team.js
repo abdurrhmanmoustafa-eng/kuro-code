@@ -5,6 +5,9 @@
 const { WebSocket } = require('ws');
 const { redact } = require('./agent/guard/redact');
 const { worst } = require('./agent/guard');
+const { PRESETS } = require('./agent/providers');
+const { TeamSync } = require('./team-sync');
+const { relayFetch } = require('./team-llm');
 
 const TOKEN = '_team'; // its name in the encrypted store
 const REPORT_TEXT = 20000;
@@ -25,8 +28,9 @@ function cleanAddress(v) {
 }
 
 class TeamClient {
-  constructor({ store, emit, log = () => {} }) {
-    Object.assign(this, { store, emit, log, ws: null, connected: false, wait: 1000 });
+  constructor({ store, emit, log = () => {}, isBusy, onSessions }) {
+    Object.assign(this, { store, emit, log, ws: null, connected: false, wait: 1000, models: [] });
+    this.sync = new TeamSync({ store, log, isBusy, onChange: onSessions, call: (...a) => this.call(...a), onState: (list) => this.learn(list) });
   }
 
   settings() {
@@ -44,7 +48,55 @@ class TeamClient {
 
   status() {
     const s = this.saved();
-    return { address: s.address || this.settings().address || '', signedIn: !!s.token, connected: this.connected, shareRuns: !!this.settings().shareRuns };
+    return { address: s.address || this.settings().address || '', signedIn: !!s.token, connected: this.connected, shareRuns: !!this.settings().shareRuns, shareSessions: !!this.settings().shareSessions, progress: this.sync.progress, oldServer: !!this.sync.old, key: this.settings().key || null };
+  }
+
+  // ---------------------------------------------------------------- the shared API key
+  // What the server says about the shared key: its provider and model, never the key.
+  learn(list) {
+    if (list) {
+      const old = this.settings().key || null;
+      const key = list.sharedKey ? { provider: list.sharedKey.provider, name: list.sharedKey.name, api: list.sharedKey.api, baseURL: list.sharedKey.baseURL, model: list.sharedKey.model } : null;
+      if (JSON.stringify(old) !== JSON.stringify(key)) {
+        this.store.setSettings({ team: { ...this.settings(), key } });
+        this.models = [];
+        // Someone without a key of their own can start right away.
+        const s = this.store.getSettings();
+        const p = PRESETS[s.provider];
+        const own = p && (p.noKey || this.store.getKey(s.provider) || (p.custom && ((s.providers || {})[s.provider] || {}).baseURL));
+        if (key && s.provider !== 'workspace' && !own) this.store.setSettings({ provider: 'workspace', model: key.model });
+        this.emit('team:key', key);
+      }
+    }
+    this.changed();
+  }
+
+  // The provider settings for the shared key. Requests go to the server, which adds the key.
+  provider() {
+    const { address, token } = this.saved();
+    const key = this.settings().key;
+    if (!token) throw new Error('Sign in to the shared workspace to use its API key.');
+    if (!key) throw new Error('The shared workspace has no API key yet. Add one under Shared workspace → Keys & people.');
+    const preset = PRESETS[key.provider] || PRESETS.custom;
+    const baseURL = `${address}/llm`;
+    return { ...preset, id: 'workspace', name: 'Shared workspace', api: key.api, baseURL, apiKey: 'added-by-the-workspace', custom: false, noKey: false, headers: undefined, customModels: [], maxTokens: null, isDefaultBase: key.baseURL === String(preset.baseURL || '').replace(/\/+$/, ''), fetch: relayFetch({ address, token, prefix: baseURL }) };
+  }
+
+  // Its row in the model menu.
+  listed() {
+    const key = this.settings().key;
+    if (!key || !this.saved().token) return [];
+    const preset = PRESETS[key.provider] || {};
+    return [{ id: 'workspace', name: 'Shared workspace key', api: key.api, baseURL: '', defaultBaseURL: '', keyHint: '', keyUrl: '', noKey: false, custom: false, shared: true, models: [...new Set([key.model, ...(preset.models || []), ...this.models])], defaultModel: key.model, hasKey: true, keyPreview: '', transcription: null, tts: null }];
+  }
+
+  // Lets everyone use a key saved in this app. It goes to the server, encrypted there.
+  shareKey(id, model) {
+    const p = PRESETS[id];
+    const key = this.store.getKey(id);
+    if (!p || (!key && !p.custom)) return { ok: false, status: 400, error: 'There is no saved key for the provider you use now. Pick a provider with a key first.' };
+    const o = (this.store.getSettings().providers || {})[id] || {};
+    return this.call('PUT', '/api/keys/shared', { provider: id, api: o.api || p.api, baseURL: o.baseURL || p.baseURL, model, apiKey: key });
   }
 
   changed() {
@@ -60,7 +112,7 @@ class TeamClient {
         headers: { 'X-K3-Client': 'app', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
         redirect: 'error', // the token must not follow a redirect to another site
-        signal: AbortSignal.timeout(90000),
+        signal: AbortSignal.timeout(path.startsWith('/api/sessions/') ? 300000 : 90000),
       });
     } catch (e) {
       return { ok: false, status: 0, error: e.name === 'TimeoutError' ? 'The workspace took too long to answer.' : `${address} cannot be reached. Is the workspace running?` };
@@ -74,11 +126,11 @@ class TeamClient {
   // Sign in or join. The password goes straight to the server and is not kept.
   async enter(kind, address, body) {
     const to = cleanAddress(address);
-    const r = await this.request(to, null, 'POST', kind === 'join' ? '/api/join' : '/api/login', body);
+    const r = await this.request(to, null, 'POST', kind === 'join' ? '/api/join' : '/api/login', { name: body.name, password: body.password, invite: body.invite });
     if (!r.ok) return r;
     if (!r.data.token) return { ok: false, status: 0, error: 'That server did not sign you in.' };
     this.store.setKey(TOKEN, JSON.stringify({ address: to, token: r.data.token }));
-    this.store.setSettings({ team: { ...this.settings(), address: to } });
+    this.store.setSettings({ team: { ...this.settings(), address: to, shareSessions: body.shareSessions !== false } });
     this.connect();
     this.changed();
     return { ok: true, status: 200, data: { user: r.data.user } };
@@ -110,11 +162,17 @@ class TeamClient {
       this.wait = 1000;
       this.connected = true;
       this.changed();
+      this.sync.start();
     });
     ws.on('ping', () => (this.heard = Date.now()));
     ws.on('message', (m) => {
       try {
-        this.emit('team:event', JSON.parse(m));
+        const e = JSON.parse(m);
+        if (e.type === 'busy') this.sync.busy = e.data || {};
+        if (e.type === 'busy') this.emit('sessions:changed', { fromTeam: true });
+        if (e.type === 'sessions' && !(e.data && e.data.by === this.sync.me && this.sync.running)) this.sync.poke();
+        if (e.type === 'members') this.sync.poke();
+        this.emit('team:event', e);
       } catch {
         /* not one of ours */
       }
@@ -124,6 +182,7 @@ class TeamClient {
       if (this.ws !== ws) return;
       this.ws = null;
       this.connected = false;
+      this.sync.stop();
       if (code === 4001) return this.forget();
       this.changed();
       this.timer = setTimeout(() => this.connect(), this.wait);
@@ -140,6 +199,7 @@ class TeamClient {
     const ws = this.ws;
     this.ws = null;
     this.connected = false;
+    this.sync.stop();
     if (ws) ws.terminate();
   }
 

@@ -179,7 +179,43 @@ export default function App() {
     };
   }, [toast]);
 
-  useEffect(() => api.on('sessions:changed', () => refreshSessions()), [refreshSessions]);
+  useEffect(
+    () =>
+      api.on('sessions:changed', (e) => {
+        refreshSessions();
+        // Someone else in the workspace changed these: show their version.
+        for (const id of (e && e.replaced) || []) {
+          const old = views.current.get(id);
+          if (!old || old.running) continue;
+          api.invoke('sessions:load', id).then((s) => {
+            if (views.current.get(id) !== old || old.running) return;
+            if (s) views.current.set(id, viewFromSession(s));
+            else views.current.delete(id);
+            if (!s && activeRef.current === id) {
+              setActiveId(null);
+              toast('That session is not shared any more.');
+            }
+            bump();
+          });
+        }
+      }),
+    [refreshSessions, bump, toast],
+  );
+  // The shared workspace's API key was added, changed or removed.
+  useEffect(
+    () =>
+      api.on('team:key', async (key) => {
+        await reloadProviders();
+        const s = await api.invoke('settings:get');
+        setSettings(s);
+        if (key && s.provider === 'workspace' && !activeRef.current) {
+          setProvider(s.provider);
+          setModel(s.model);
+        }
+      }),
+    [reloadProviders],
+  );
+  useEffect(() => api.on('team:state', () => reloadProviders()), [reloadProviders]);
 
   useEffect(() => {
     if (!ready) return;
@@ -295,7 +331,7 @@ export default function App() {
       const working = runningIdsRef.current.has(s.id);
       setConfirm({
         title: 'Delete this session?',
-        body: `"${s.title}" will be deleted for good. This can't be undone.`,
+        body: s.shared ? `"${s.title}" will be removed from this computer. ${s.shared.ownerName || 'Its owner'} and the workspace keep it.` : `"${s.title}" will be deleted for good, also for anyone you share it with. This can't be undone.`,
         detail: [
           'The whole conversation, the plan and the agent\'s notes for this session are removed.',
           'Files in your project folder are not touched, including anything the agent created or changed.',
@@ -406,12 +442,24 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------- project folder
+  const needsFolder = (id) => {
+    const s = sessions.find((x) => x.id === id);
+    return !!(s && s.shared && s.shared.project);
+  };
   const pickFolder = async () => {
     const dir = await api.invoke('dialog:openFolder');
-    if (!dir) return;
+    if (!dir) return false;
     setSettings(await api.invoke('settings:get'));
+    // A session from someone else in the workspace: this is where its project is on this computer.
+    if (activeId && !projectDir && needsFolder(activeId)) {
+      await api.invoke('team:folder', activeId, dir);
+      setProjectDir(dir);
+      refreshSessions();
+      return dir;
+    }
     if (activeId && dir !== projectDir) newSession(dir);
     else setProjectDir(dir);
+    return dir;
   };
   const useFolder = async (dir) => {
     await api.invoke('project:remember', dir);
@@ -507,6 +555,12 @@ export default function App() {
     // A message typed while the agent waits on a question is the answer to it.
     const open = v.running && !atts.length && text && v.items.find((i) => i.kind === 'ask' && !i.resolved);
     if (open) return respond(open.requestId, { message: text });
+    let dir = projectDir;
+    if (!dir && activeRef.current && needsFolder(activeRef.current) && !api.remote) {
+      toast(`Choose the folder on this computer for "${sessions.find((x) => x.id === activeRef.current).shared.project}".`);
+      dir = await pickFolder();
+      if (!dir) return window.dispatchEvent(new CustomEvent('k3:insert', { detail: { text: rawText, replace: true } }));
+    }
     const sendText = /^\/init\s*$/.test(text) ? INIT_PROMPT : rawText;
     const running = v.running;
     const queueId = running ? lid() : undefined;
@@ -531,7 +585,7 @@ export default function App() {
         model,
         effort,
         permissionMode: mode,
-        projectDir,
+        projectDir: dir,
         queueId,
       });
       if (!views.current.has(r.sessionId)) adoptDraft(v, r.sessionId);

@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
   permissionMode: 'ask',
   providers: {},
   theme: 'slate', // themes.json
+  claudeSync: false, // copy new Claude Code sessions at every start
   voice: { sttProvider: 'funasr', sttModel: '', ttsEngine: 'system', ttsProvider: 'openai', ttsModel: '', ttsVoice: '', autoSpeak: true, language: '' },
   shell: 'auto',
   compactAtTokens: 180000,
@@ -192,11 +193,11 @@ class Store {
     return readJson(path.join(this.sessionsDir, `${id}.json`), null);
   }
 
-  saveSession(s) {
-    s.updatedAt = Date.now();
+  saveSession(s, { keepTime = false } = {}) {
+    if (!keepTime) s.updatedAt = Date.now();
     writeJsonAtomic(path.join(this.sessionsDir, `${s.id}.json`), s);
     const idx = this.index().filter((x) => x.id !== s.id);
-    idx.push({ id: s.id, title: s.title, projectDir: s.projectDir, provider: s.provider, model: s.model, effort: s.effort, createdAt: s.createdAt, updatedAt: s.updatedAt });
+    idx.push({ id: s.id, title: s.title, projectDir: s.projectDir, provider: s.provider, model: s.model, effort: s.effort, createdAt: s.createdAt, updatedAt: s.updatedAt, ...(s.shared ? { shared: s.shared } : {}) });
     writeJsonAtomic(this.indexFile, idx);
   }
 

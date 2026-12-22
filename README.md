@@ -8,7 +8,7 @@ Download **K3-Labs-Setup-x.y.z.exe** from the [latest release](https://github.co
 
 ## Updates
 
-K3 Labs updates itself. A few seconds after it starts, and every 4 hours after that, it checks this repo's releases. When there's a new version it downloads it in the background and shows an **Update** button at the top; if you don't restart, the update installs the next time you quit. **Settings → About** has a **Check for updates** button.
+K3 Labs updates itself. A few seconds after it starts, and every half hour after that, it checks this repo's releases. When there's a new version it downloads it in the background and shows an **Update** button at the top. Click it and K3 Labs closes, installs the update and opens again by itself; if you don't, the update installs the next time you quit. **Settings → About** has a **Check for updates** button.
 
 ## First run
 
@@ -40,9 +40,10 @@ K3 Labs updates itself. A few seconds after it starts, and every 4 hours after t
 - **Voice typing**: the mic button turns speech into text with [FunASR](https://github.com/modelscope/FunASR), which runs on your PC. It is free, needs no key, and your recordings stay on the computer. The first time you click the mic, K3 Labs offers to install it (261 MB, once). It understands English, Chinese, Japanese, Korean and Cantonese. Settings → Voice can use an online service instead. **Ctrl+Shift+V** starts a hands-free loop: it listens, sends the message when you pause, then reads the answer aloud.
 - **Questions**: when a choice is yours to make, the agent asks. The question pops up above the message box with its options explained; pick with the mouse or the number keys, or type your own answer.
 - **Task card**: on longer jobs, the agent's plan pops up in the conversation and ticks off as it goes.
+- **Claude Code sessions** (Settings → Claude Code): copies your Claude Code sessions from this computer into the sidebar, so you can read them and carry on in K3 Labs. It can add new ones each time K3 Labs opens. Claude Code's own files are never changed.
 - **Themes** (Settings → Appearance): Midnight Slate (the default), Smoky Lavender, Warm Mocha, Forest & Olive, Burgundy Rose, and Graphite, the original look.
 - **Model filter**: the shield at the top shows whether your provider is really answering with the model you picked. Every reply is checked for speed, length and the model name it reports, and a short question with a known answer is asked in the background now and then. If that question fails twice in a row, requests can switch to a fallback provider on their own (Settings → Model filter). [How it works](server/README.md#model-filter).
-- **Shared workspace**: work with one other person on a different network. You see each other's runs live, share workflows and files, start runs on each other's behalf, and keep a history of who did what. One of you hosts a small server: [setup guide](server/README.md).
+- **Shared workspace**: work with one other person on a different network. Everyone in it can open and continue each other's K3 Labs sessions and use one shared API key (which stays on the host's computer). You also see each other's runs live, share workflows and files, start runs on each other's behalf, and keep a history of who did what. One of you hosts a small server: [setup guide](server/README.md).
 - **Attachments**: files, images, PDFs and folders. Add them with the paperclip, by pasting or by dragging them onto the window.
 - **Skills, slash commands, plugins and MCP servers**: these use the same formats as Claude Code. K3 Labs also reads `~/.claude` and your project's `.claude` folder, so an existing setup works as is. MCP servers' resources can be listed and read by the agent, and their prompts show up as slash commands (`/mcp__server__prompt`).
 - **Permission modes**:

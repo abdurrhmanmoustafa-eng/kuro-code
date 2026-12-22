@@ -72,13 +72,24 @@ Runs happen on the server, not on anyone's PC. An agent there can only use files
 | Key | Who can use it |
 |---|---|
 | Your own | You. Your partner can use it for runs on your behalf only if you turn that on. |
-| Shared workspace key | Either of you, for any run. |
+| Shared workspace key | Either of you, for any run, and in your own K3 Labs: pick **Shared workspace key** in the model menu. |
+
+To share the key you already use in K3 Labs, press **Use this app's current API key as the shared key** under **Shared workspace → Keys & people**. The app sends its requests to this server, which adds the key and passes the answer back, so the key is never on the other person's computer. There is one shared key at a time.
 
 Keys are encrypted (AES-256-GCM) before they are stored. They are never shown again, sent to a browser, or written to a log. Whoever hosts the server controls the computer that decrypts them, so share a workspace only with someone you trust.
 
 ### Your own K3 Labs sessions
 
-Sessions in the desktop app stay private. To show them in the feed too, turn on sharing under **Shared workspace → Keys & people** in the app.
+When you join or sign in from the app, **Share my K3 Labs sessions** is ticked. Everyone in the workspace then sees all your sessions in their sidebar, earlier and imported ones included, and can continue them. Untick it to keep yours private, or change it later under **Shared workspace → Keys & people**; turning it off takes yours back out.
+
+- **What is sent**: the whole conversation, with the file contents and command output in it. API keys found in it are hidden. The project's files themselves are not sent.
+- **Project folder**: the first time you continue someone else's session, choose where that project is on your computer. Use Git or similar to keep the files the same.
+- **At the same time**: a session someone is working in is locked for the others. If two people changed one while offline, both versions are kept.
+- **Deleting**: deleting your own session removes it for everyone. Deleting someone else's only removes it from your computer.
+
+Shared sessions are stored in the server's database, readable by whoever hosts it.
+
+To show your runs in the activity feed too, turn on **Show what I run in K3 Labs in the workspace**.
 
 ## Model filter
 
@@ -105,6 +116,7 @@ Everything is in `data/`: the SQLite database, the encryption key and the shared
 | `config.js` | Reads `.env` |
 | `app.js` | Web server, sign-in, API, live updates |
 | `workspace.js` | People, invites, keys, workflows, runs and the audit trail |
+| `shared-sessions.js`, `llm.js` | K3 Labs sessions people share, and the relay for the shared key |
 | `runner.js` | Runs prompts and workflows with K3 Labs' agent |
 | `crypto.js`, `net.js` | Encryption, passwords, address checks, limits on guessing |
 | `db.js`, `schema.sql` | Database |

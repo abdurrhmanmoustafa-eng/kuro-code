@@ -1384,6 +1384,61 @@ function tinyPng() {
     for (const t of Object.values(themes)) assert.ok(t.name && t.colors.length === 6 && t.colors.every((c) => /^#[0-9A-F]{6}$/.test(c)));
   });
 
+  await test('Claude Code import: branch, titles, tools, compaction, and copies the user changed are left alone', async () => {
+    const { Store } = require('../electron/store');
+    const { ClaudeImport } = require('../electron/claude-import');
+    const claude = tmpdir('claude');
+    const proj = path.join(claude, 'projects', 'C--demo');
+    fs.mkdirSync(proj, { recursive: true });
+    let n = 0;
+    const rec = (type, uuid, parentUuid, content, more = {}) => ({ type, uuid, parentUuid, isSidechain: false, cwd: 'C:\\demo', timestamp: new Date(1.7e12 + ++n * 1000).toISOString(), message: { role: type, id: more.reply, content }, ...more });
+    const file = path.join(proj, 'aaaa-1.jsonl');
+    const lines = [
+      rec('user', 'u0', null, 'Old request'),
+      rec('assistant', 'a0', 'u0', [{ type: 'text', text: 'Old answer' }], { reply: 'm0' }),
+      { type: 'system', subtype: 'compact_boundary', uuid: 'c', parentUuid: null, logicalParentUuid: 'a0' },
+      rec('user', 's', 'c', 'We did the old thing.', { isCompactSummary: true }),
+      rec('user', 'dead', 's', 'A message that was rewound'),
+      rec('user', 'u1', 's', [{ type: 'text', text: '<system-reminder>hidden</system-reminder>Fix the bug' }]),
+      rec('assistant', 'a1', 'u1', [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.js' } }], { reply: 'm1' }),
+      rec('assistant', 'a2', 'a1', [{ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: 'b.js' } }], { reply: 'm1' }),
+      rec('user', 'r1', 'a1', [{ type: 'tool_result', tool_use_id: 't1', content: 'one' }]),
+      rec('user', 'r2', 'a2', [{ type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'two' }], is_error: true }]),
+      rec('user', 'note', 'r2', 'background note', { isMeta: true }),
+      rec('assistant', 'a3', 'note', [{ type: 'text', text: 'Fixed.' }], { reply: 'm2' }),
+      { type: 'custom-title', customTitle: 'Bug fix' },
+    ];
+    const write = () => fs.writeFileSync(file, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n{"type":"user","uuid":"half`);
+    write();
+    fs.writeFileSync(path.join(proj, 'agent-x.jsonl'), JSON.stringify(rec('user', 'z', null, 'subagent')));
+    fs.writeFileSync(path.join(proj, 'bbbb-2.jsonl'), JSON.stringify({ type: 'mode' }));
+    const store = new Store(tmpdir('import'));
+    const imp = new ClaudeImport({ store, dir: claude });
+    assert.deepStrictEqual(await imp.run({ provider: 'openai', model: 'm' }), { added: 1, updated: 0, empty: 1, failed: 0 });
+    const s = store.loadSession('cc-aaaa-1');
+    assert.deepStrictEqual([s.title, s.projectDir, s.model, s.archive.length], ['Bug fix', 'C:\\demo', 'm', 2]);
+    assert.ok(s.updatedAt < 1.8e12, 'keeps its own date');
+    assert.deepStrictEqual(s.messages.map((m) => m.role), ['user', 'user', 'assistant', 'user', 'user', 'assistant']);
+    assert.match(s.messages[0].content[0].text, /^This session continues from an earlier conversation/);
+    assert.strictEqual(s.messages[1].content[0].text, 'Fix the bug');
+    assert.deepStrictEqual(s.messages[2].content.map((b) => b.id), ['t1', 't2']);
+    assert.deepStrictEqual(s.messages[3].content.map((b) => [b.toolUseId, b.content, b.isError]), [['t1', 'one', false], ['t2', 'two', true]]);
+    assert.match(s.messages[4].content[0].text, /^\[K3 Labs\]/);
+    assert.ok(!JSON.stringify(s).includes('rewound') && !JSON.stringify(s).includes('hidden'));
+    // A copied session carries on with any provider.
+    for (const api of ['openai', 'anthropic']) assert.match((await run({ api, prompt: 'hello again', history: JSON.parse(JSON.stringify(s.messages)) })).res.text, /^Done\.$/); // what the mock says when there is history
+    assert.strictEqual(imp.status().waiting, 0);
+    lines.push(rec('user', 'u2', 'a3', 'One more thing'));
+    write();
+    assert.strictEqual((await imp.run({})).updated, 1);
+    store.renameSession('cc-aaaa-1', 'Mine', 'user');
+    lines.push(rec('user', 'u3', 'u2', 'And another'));
+    write();
+    assert.strictEqual(imp.status().waiting, 0, 'a renamed copy is left alone');
+    store.deleteSession('cc-aaaa-1');
+    assert.strictEqual(imp.status().waiting, 0, 'a deleted copy does not come back');
+  });
+
   await mcp.closeAll();
   await mock.close();
   const failed = results.filter((r) => !r.ok);

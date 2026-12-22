@@ -31,6 +31,7 @@ function makeClient(cfg) {
   const opts = { apiKey: cfg.apiKey || 'missing-key', maxRetries: 0, timeout: 15 * 60 * 1000 }; // the agent's own visible retries handle failures
   // Always pass the base URL explicitly so a stray ANTHROPIC_BASE_URL in the environment is not picked up.
   opts.baseURL = (cfg.baseURL || 'https://api.anthropic.com').replace(/\/v1\/?$/, '');
+  if (cfg.fetch) opts.fetch = cfg.fetch;
   return new Anthropic(opts);
 }
 

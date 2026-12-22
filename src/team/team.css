@@ -161,3 +161,6 @@
 @media (prefers-reduced-motion: reduce) { .tm .spin, .fpop .spin { animation-duration: 3s; } }
 .btn-team { margin-top: -6px; }
 .modal-body .tm-h { margin-top: 28px; }
+.tm-check { display: flex; align-items: flex-start; gap: 10px; text-align: left; font-size: 13px; }
+.tm-check input { margin-top: 3px; }
+.tm-check .tiny { display: block; margin-top: 2px; color: var(--muted); }

@@ -529,6 +529,134 @@ const COMPLEX = 'Implement a rate limiter and explain why it is correct, step by
     assert.throws(() => readConfig({ PUBLIC_URL: 'example.com' }), /PUBLIC_URL/);
   });
 
+  await test('K3 Labs apps: sessions and the API key are shared, edits meet, and nothing is lost', async () => {
+    const { Store } = require('../electron/store');
+    const { TeamClient } = require('../electron/team');
+    const shot = await startServer({ ...config, port: 0, dataDir: path.join(tmp, 'apps'), filesDir: path.join(tmp, 'apps-files') }, { onLog: () => {} });
+    const url = `http://127.0.0.1:${shot.port}`;
+    const w = shot.workspace;
+    const person = async (name, by, extra = {}) => {
+      const store = new Store(path.join(tmp, `app-${name}`));
+      store.setSettings({ provider: 'anthropic', model: 'none', permissionMode: 'ask' });
+      const busy = new Set();
+      const changed = [];
+      const app = new TeamClient({ store, emit: () => {}, isBusy: (id) => busy.has(id), onSessions: (ids) => changed.push(...ids) });
+      const make = (title, text, more = {}) => {
+        const s = store.newSession({ title, projectDir: path.join(tmp, name, 'demo'), permissionMode: 'full', messages: [{ role: 'user', content: [{ type: 'text', text }] }], ...more });
+        store.saveSession(s);
+        return s;
+      };
+      const join = async () => {
+        const r = await app.enter('join', url, { name, password: 'a long password', invite: w.createInvite(by).code, ...extra });
+        assert.ok(r.ok, r.error);
+        await until(() => app.connected, 'the connection');
+      };
+      const say = (id, text) => {
+        const s = store.loadSession(id);
+        s.messages.push({ role: 'user', content: [{ type: 'text', text }] });
+        store.saveSession(s);
+      };
+      const texts = (id) => ((store.loadSession(id) || {}).messages || []).map((m) => m.content[0].text);
+      return { store, app, busy, changed, make, join, say, texts, sync: () => app.sync.sync() };
+    };
+    const ann = await person('Ann');
+    const a1 = ann.make('First', `hello ${KEY}`);
+    await ann.join();
+    await until(() => ann.app.sync.ledger().sessions[a1.id], 'the first upload');
+    const bob = await person('Bob', w.members()[0].id);
+    const b1 = bob.make('From Bob', 'hi');
+    await bob.join();
+    await until(() => bob.store.loadSession(a1.id) && ann.store.loadSession(b1.id), 'both to have both sessions');
+
+    let got = bob.store.loadSession(a1.id);
+    assert.deepStrictEqual([got.title, got.shared.ownerName, got.shared.project, got.projectDir, got.permissionMode], ['First', 'Ann', 'demo', null, 'ask'], 'the folder and permission mode stay personal');
+    assert.ok(!JSON.stringify(got).includes(KEY), 'keys in a conversation are hidden');
+    assert.ok(JSON.stringify(ann.store.loadSession(a1.id)).includes(KEY), 'the original is untouched');
+    assert.throws(() => bob.app.sync.check(got), /Choose the folder for "demo"/);
+    bob.app.sync.setFolder(a1.id, path.join(tmp, 'bobs'));
+    got = bob.store.loadSession(a1.id);
+    bob.app.sync.check(got);
+
+    // Bob continues Ann's session; Ann sees it, with her own folder.
+    bob.say(a1.id, 'from Bob');
+    await bob.sync();
+    await until(() => ann.texts(a1.id).includes('from Bob'), "Bob's message at Ann's");
+    assert.strictEqual(ann.store.loadSession(a1.id).projectDir, a1.projectDir);
+    assert.strictEqual(ann.store.loadSession(a1.id).permissionMode, 'full');
+    assert.ok(!ann.store.loadSession(a1.id).shared);
+    const rev = (id) => shot.db.get('shared_sessions', 'WHERE id = ?', id).rev;
+    const before = rev(a1.id);
+    await ann.sync();
+    await bob.sync();
+    assert.strictEqual(rev(a1.id), before, 'nothing goes back and forth');
+
+    // While one works, the other cannot start.
+    ann.app.sync.begin(a1.id);
+    await until(() => bob.app.sync.busy[a1.id], 'the busy mark');
+    assert.throws(() => bob.app.sync.check(bob.store.loadSession(a1.id)), /Ann is working in this session/);
+    await ann.app.sync.end(a1.id);
+    await until(() => !bob.app.sync.busy[a1.id], 'the end of it');
+
+    // Both change it at once (one was offline): both versions survive.
+    bob.app.disconnect();
+    bob.say(a1.id, 'offline Bob');
+    ann.say(a1.id, 'meanwhile Ann');
+    await ann.sync();
+    bob.app.connect();
+    await until(() => bob.texts(a1.id).includes('meanwhile Ann'), "Ann's version");
+    const copy = bob.store.index().find((s) => /my copy/.test(s.title));
+    assert.ok(bob.texts(copy.id).includes('offline Bob') && !copy.shared);
+    await until(() => ann.store.loadSession(copy.id), 'the copy to be shared too');
+
+    // The shared key: usable in both apps, never sent to them.
+    assert.throws(() => bob.app.provider(), /no API key yet/);
+    reset();
+    for (const api of ['openai', 'anthropic']) {
+      ann.store.setKey('custom', KEY);
+      ann.store.setSettings({ providers: { custom: { api, baseURL: cfg(api).baseURL } } });
+      const saved = await ann.app.shareKey('custom', 'big-model-1');
+      assert.ok(saved.ok, saved.error);
+      await until(() => bob.app.settings().key && bob.app.settings().key.api === api, 'the key to be announced');
+      const shared = bob.app.provider();
+      let live = '';
+      const r = await ask(shared, 'through the workspace', { onEvent: (e) => (live += e.text || '') });
+      assert.match(JSON.stringify(r), /through the workspace/);
+      assert.ok(live, 'the answer arrives in pieces');
+      assert.ok(JSON.stringify(primary.requests.at(-1).headers || {}).includes(KEY) || !primary.requests.at(-1).headers);
+      assert.ok((await getAdapter(api).listModels(shared)).length);
+      const ac = new AbortController();
+      primary.state.delayMs = 3000;
+      const slow = ask(shared, 'stop me', { signal: ac.signal });
+      setTimeout(() => ac.abort(), 100);
+      await assert.rejects(slow);
+      delete primary.state.delayMs;
+      const bad = await shared.fetch(`${shared.baseURL}/files`, { method: 'POST', body: '{}' });
+      assert.strictEqual(bad.status, 403);
+    }
+    assert.deepStrictEqual([bob.store.getSettings().provider, bob.store.getSettings().model], ['workspace', 'big-model-1'], 'someone without a key starts on the shared one');
+    const disk = fs.readdirSync(bob.store.dir, { recursive: true }).filter((f) => f.endsWith('.json')).map((f) => fs.readFileSync(path.join(bob.store.dir, f), 'utf8')).join('');
+    assert.ok(!disk.includes(KEY), "the key is not on Bob's computer");
+    const stranger = new WebSocket(`${url.replace('http', 'ws')}/api/llm`);
+    await assert.rejects(new Promise((ok, no) => stranger.on('open', ok).on('error', no)), /401/);
+
+    // Deleting: someone else's only leaves this computer, your own goes for everyone.
+    bob.store.deleteSession(a1.id);
+    await bob.sync();
+    await bob.sync();
+    assert.ok(ann.store.loadSession(a1.id) && !bob.store.loadSession(a1.id));
+    bob.store.deleteSession(b1.id);
+    await bob.sync();
+    await until(() => !ann.store.loadSession(b1.id), "Bob's session to go");
+    // Turning sharing off takes them back and keeps the originals.
+    await ann.app.sync.share(false);
+    await ann.sync();
+    assert.ok(ann.store.loadSession(a1.id));
+    assert.strictEqual(shot.db.all('shared_sessions', 'WHERE owner = ?', w.members()[0].id).length, 0);
+    ann.app.disconnect();
+    bob.app.disconnect();
+    await shot.stop();
+  });
+
   await srv.stop();
   await primary.close();
   await backup.close();

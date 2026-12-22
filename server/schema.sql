@@ -94,3 +94,20 @@ CREATE TABLE IF NOT EXISTS activity (
   result        TEXT NOT NULL,                 -- ok | failed | denied | cancelled | warning
   detail        TEXT NOT NULL                  -- JSON
 );
+
+-- K3 Labs sessions people share. The conversation is in its own table so lists stay quick.
+CREATE TABLE IF NOT EXISTS shared_sessions (
+  id          TEXT PRIMARY KEY,
+  owner       TEXT NOT NULL REFERENCES users(id),
+  title       TEXT NOT NULL,
+  rev         INTEGER NOT NULL,                -- goes up with every change; guards against overwriting
+  hash        TEXT NOT NULL,                   -- of the conversation, so unchanged ones are not sent
+  created_at  BIGINT NOT NULL,
+  updated_at  BIGINT NOT NULL,
+  updated_by  TEXT NOT NULL REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS shared_session_data (
+  id    TEXT PRIMARY KEY,
+  data  TEXT NOT NULL                          -- gzip, base64
+);

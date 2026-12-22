@@ -12,8 +12,11 @@ const { redact } = require('../electron/agent/guard/redact');
 const { ApiError, Limiter, isLoopback } = require('./net');
 const { Workspace, SHARED } = require('./workspace');
 const { Runner } = require('./runner');
+const { SharedSessions } = require('./shared-sessions');
+const { createRelay, MAX_REQUEST } = require('./llm');
 
 const MAX_BODY = 2 * 1024 * 1024;
+const MAX_SESSION = 48 * 1024 * 1024; // a shared K3 Labs session, compressed
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json' };
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -25,6 +28,8 @@ const HEADERS = {
 function createApp({ config, db, guard, log = () => {} }) {
   const ws = new Workspace({ db, config });
   const runner = new Runner({ workspace: ws, filesDir: config.filesDir, send: broadcast });
+  const shared = new SharedSessions({ db, workspace: ws, send: broadcast });
+  const relay = createRelay({ workspace: ws, owner: SHARED, log });
   const guesses = new Limiter(10, 15 * 60 * 1000); // wrong passwords and invite codes, per address
   const nameGuesses = new Limiter(30, 15 * 60 * 1000); // per name, whatever the address
   const sockets = new Map(); // socket -> user id
@@ -181,6 +186,13 @@ function createApp({ config, db, guard, log = () => {} }) {
     ['GET', '/api/runs/:id', ({ params }) => runner.view(runner.get(params.id), true)],
     ['POST', '/api/runs/:id/cancel', ({ user, params }) => runner.cancel(user, params.id)],
 
+    ['GET', '/api/sessions', ({ user }) => shared.list(user)],
+    ['DELETE', '/api/sessions', ({ user }) => shared.removeMine(user)],
+    ['GET', '/api/sessions/:id', ({ params }) => shared.read(params.id)],
+    ['PUT', '/api/sessions/:id', ({ user, params, body }) => shared.save(user, params.id, body)],
+    ['DELETE', '/api/sessions/:id', ({ user, params }) => shared.remove(user, params.id)],
+    ['POST', '/api/sessions/:id/busy', ({ user, params, body }) => shared.setBusy(user, params.id, body.on === true)],
+
     ['GET', '/api/files', () => listFiles()],
     ['GET', '/api/files/download', ({ res, query }) => sendFile(res, query.get('path'))],
 
@@ -193,13 +205,13 @@ function createApp({ config, db, guard, log = () => {} }) {
     }],
   ].map(([method, pattern, handler, open]) => ({ method, handler, open, names: [...pattern.matchAll(/:(\w+)/g)].map((m) => m[1]), re: new RegExp(`^${pattern.replace(/:\w+/g, '([^/]+)')}$`) }));
 
-  async function readBody(req) {
+  async function readBody(req, max) {
     if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new ApiError(415, 'Send JSON.');
     const parts = [];
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size > MAX_BODY) throw new ApiError(413, 'That is too large.');
+      if (size > max) throw new ApiError(413, 'That is too large.');
       parts.push(c);
     }
     try {
@@ -225,7 +237,7 @@ function createApp({ config, db, guard, log = () => {} }) {
     if (!user && !route.open) throw new ApiError(401, 'Sign in first.');
     const values = route.re.exec(url.pathname).slice(1);
     const params = Object.fromEntries(route.names.map((n, i) => [n, decodeURIComponent(values[i])]));
-    const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req) : {};
+    const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req, /^\/api\/sessions\/[^/]+$/.test(url.pathname) ? MAX_SESSION : MAX_BODY) : {};
     sendJson(res, 200, await route.handler({ req, res, user, params, body, query: url.searchParams }));
   }
 
@@ -269,13 +281,21 @@ function createApp({ config, db, guard, log = () => {} }) {
       return sendJson(res, status, { error: status === 500 ? 'Something went wrong on the server. Its log has the details.' : e.message });
     }
   });
-  server.requestTimeout = 60 * 1000;
+  server.requestTimeout = 5 * 60 * 1000; // a long session over a slow connection
 
   // ---------------------------------------------------------------- WebSocket
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const llm = new WebSocketServer({ noServer: true, maxPayload: MAX_REQUEST });
   server.on('upgrade', (req, socket, head) => {
-    const user = req.url === '/api/live' && allowed(req) && sameSite(req) ? ws.sessionUser(tokenOf(req)) : null;
+    const user = ['/api/live', '/api/llm'].includes(req.url) && allowed(req) && sameSite(req) ? ws.sessionUser(tokenOf(req)) : null;
     if (!user) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    if (req.url === '/api/llm') {
+      return llm.handleUpgrade(req, socket, head, (s) => {
+        s.alive = true;
+        s.on('pong', () => (s.alive = true));
+        relay(s, user);
+      });
+    }
     return wss.handleUpgrade(req, socket, head, (s) => {
       sockets.set(s, user.id);
       s.alive = true;
@@ -290,7 +310,7 @@ function createApp({ config, db, guard, log = () => {} }) {
   });
   // Keeps connections open through proxies, and notices ones that have gone.
   const beat = setInterval(() => {
-    for (const s of sockets.keys()) {
+    for (const s of [...sockets.keys(), ...llm.clients]) {
       if (!s.alive) s.terminate();
       else {
         s.alive = false;
@@ -308,7 +328,7 @@ function createApp({ config, db, guard, log = () => {} }) {
     close() {
       clearInterval(beat);
       runner.stopAll();
-      for (const s of sockets.keys()) s.terminate();
+      for (const s of [...sockets.keys(), ...llm.clients]) s.terminate();
       return new Promise((r) => {
         server.close(() => r());
         server.closeAllConnections();

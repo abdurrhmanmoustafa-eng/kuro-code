@@ -1,10 +1,12 @@
 'use strict';
 // Auto-update from the GitHub releases named in package.json "build.publish". The installed app
-// checks shortly after launch and every few hours, downloads a new version in the background, and
-// installs it on quit - or right away when the user clicks Restart.
+// checks shortly after launch, every half hour and when its window is used again, and downloads a new
+// version in the background. The Update button then does the rest: K3 Labs closes, the installer runs
+// without its window, and K3 Labs opens again. Without a click it installs on the next quit.
 const { autoUpdater } = require('electron-updater');
 
-const HOURS = 4;
+const EVERY_MS = 30 * 60 * 1000;
+const FOCUS_MS = 10 * 60 * 1000; // coming back to the window checks again after this long
 let state = { state: 'idle' };
 let send = () => {};
 let enabled = false;
@@ -30,9 +32,15 @@ function init({ app, emit, selftest }) {
   autoUpdater.on('download-progress', (p) => set({ ...state, state: 'downloading', percent: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => set({ state: 'ready', version: info.version }));
   autoUpdater.on('error', (e) => set({ state: 'error', message: String((e && e.message) || e).split('\n')[0].slice(0, 200) }));
-  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  let last = Date.now();
+  const check = () => {
+    if (['checking', 'downloading', 'ready'].includes(state.state)) return; // a waiting update keeps its button
+    last = Date.now();
+    autoUpdater.checkForUpdates().catch(() => {});
+  };
   setTimeout(check, 8000);
-  setInterval(check, HOURS * 3600 * 1000);
+  setInterval(check, EVERY_MS);
+  app.on('browser-window-focus', () => Date.now() - last > FOCUS_MS && check());
 }
 
 // Release check without any window: K3_UPDATE_PROBE=<file> makes an installed build look for an
@@ -61,12 +69,12 @@ async function probe(app, file) {
 function register(h) {
   h('update:status', () => state);
   h('update:check', async () => {
-    if (!enabled) return state;
+    if (!enabled || state.state === 'ready' || state.state === 'downloading') return state;
     await autoUpdater.checkForUpdates().catch(() => {});
     return state;
   });
   h('update:install', () => {
-    if (state.state === 'ready') setImmediate(() => autoUpdater.quitAndInstall(false, true));
+    if (state.state === 'ready') setImmediate(() => autoUpdater.quitAndInstall(true, true));
     return true;
   });
 }

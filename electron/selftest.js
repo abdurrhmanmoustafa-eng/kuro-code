@@ -693,6 +693,29 @@ await step('plan mode', async () => {
       await waitFor(`getComputedStyle(document.body).backgroundColor === 'rgb(17, 21, 34)'`, 3000, 'the default theme');
     });
 
+    await step('Claude Code sessions', async () => {
+      const dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'demo');
+      fs.mkdirSync(dir, { recursive: true });
+      const at = new Date().toISOString();
+      const line = (type, uuid, parentUuid, text) => JSON.stringify({ type, uuid, parentUuid, cwd: project, timestamp: at, message: { role: type, id: uuid, content: [{ type: 'text', text }] } });
+      fs.writeFileSync(path.join(dir, 'demo-1.jsonl'), [line('user', 'u', null, 'Tidy the parser from Claude Code'), line('assistant', 'a', 'u', 'The parser is tidy now.')].join('\n'));
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Claude Code');
+      await waitFor(`!!document.querySelector('#claude-import') && !document.querySelector('#claude-import').disabled`, 4000, 'the import button');
+      await click('#claude-import');
+      await waitFor(`/1 in K3 Labs/.test(document.querySelector('.modal-body').innerText)`, 8000, 'the import');
+      await shot('19j-claude-import');
+      await click('.modal-close');
+      await waitFor(`[...document.querySelectorAll('.s-title')].some((e) => /Tidy the parser/.test(e.textContent))`, 4000, 'the session in the sidebar');
+      await click('.session-item', 'Tidy the parser');
+      await waitFor(`/The parser is tidy now/.test(document.body.innerText)`, 4000, 'the conversation');
+      await send('and now?');
+      await waitIdle();
+      const s = await state();
+      const saved = store.loadSession('cc-demo-1');
+      check('a Claude Code session is added, opens and continues', s.lastText === 'Done.' && saved.messages.length === 4, `${s.lastText} ${saved.messages.length}`);
+    });
+
     await step('the update button', async () => {
       win.webContents.send('update:status', { state: 'ready', version: '9.9.9' });
       await waitFor(`!!document.querySelector('.topbar .update-btn')`, 3000, 'the update button');
@@ -1269,6 +1292,22 @@ await step('plan mode', async () => {
       const token = JSON.parse(store.getKey('_team')).token;
       const onDisk = fs.readFileSync(path.join(app.getPath('userData'), 'secrets.json'), 'utf8') + fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8');
       check('joining with an invite link signs the app in, with the sign-in stored encrypted', token.length > 20 && !onDisk.includes(token));
+      // Sam's session arrives, opens, and continues here with the shared key.
+      await waitFor(`[...document.querySelectorAll('.session-item')].some((e) => /Sam's session/.test(e.textContent) && !!e.querySelector('.s-by'))`, 10000, "Sam's session");
+      await waitFor(`window.k3.invoke('providers:list').then((l) => l[0].id === 'workspace')`, 5000, 'the shared key in the model menu');
+      await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+      await click('.session-item', "Sam's session");
+      await waitFor(`/Written on another computer/.test(document.body.innerText)`, 4000, "Sam's conversation");
+      await shot('31b-workspace-shared-session');
+      const needs = await js(`window.k3.invoke('agent:send', { sessionId: 'sam-1', text: 'and now?', provider: 'workspace', model: 'mock-coder' }).then(() => 'sent', (e) => e.message)`);
+      check('a session from someone else asks for its folder first', /Choose the folder for "sams-app"/.test(needs), needs);
+      await js(`window.k3.invoke('team:folder', 'sam-1', ${JSON.stringify(project)}).then(() => window.k3.invoke('agent:send', { sessionId: 'sam-1', text: 'and now?', provider: 'workspace', model: 'mock-coder' }))`);
+      await waitIdle();
+      await waitFor(`/I am a mock model/.test(document.body.innerText)`, 10000, 'the answer');
+      const cont = store.loadSession('sam-1');
+      check('it then continues with the shared key', cont.provider === 'workspace' && cont.messages.at(-1).role === 'assistant' && /mock model/.test(JSON.stringify(cont.messages.at(-1))), JSON.stringify(cont.messages.at(-1)).slice(0, 300));
+      await click('.btn-team');
+      await waitFor(`!!document.querySelector('.tm-box')`, 10000, 'the workspace again');
       // Run Sam's workflow on Sam's behalf with the shared key.
       const opt = (label) => js(`[...document.querySelectorAll('.tm-box option')].find((o) => o.textContent.includes(${JSON.stringify(label)})).value`);
       await fill('.tm-box label:nth-of-type(1) select', await opt('Plan and review'));

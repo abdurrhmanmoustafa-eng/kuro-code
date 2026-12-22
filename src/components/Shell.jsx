@@ -24,7 +24,7 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
     const m = new Map();
     for (const s of sessions) {
       if (ql && !s.title.toLowerCase().includes(ql) && !(s.projectDir || '').toLowerCase().includes(ql)) continue;
-      const k = s.projectDir || '';
+      const k = s.projectDir || (s.shared && s.shared.project) || '';
       if (!m.has(k)) m.set(k, []);
       m.get(k).push(s);
     }
@@ -70,10 +70,11 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
                 </div>
               ) : (
                 <div key={s.id} className={`session-item ${s.id === activeId ? 'active' : ''}`} onClick={() => onSelect(s.id)} onDoubleClick={() => setEditing(s.id)} role="button" tabIndex={0}>
-                  <span className="s-title" title={`${s.title}\nDouble-click to rename`}>
+                  <span className="s-title" title={`${s.title}${s.shared ? `\nShared by ${s.shared.ownerName}` : ''}\nDouble-click to rename`}>
                     {s.title}
                   </span>
-                  {runningIds.has(s.id) ? <span className={`running-dot ${ultraIds.has(s.id) ? 'ultra' : ''}`} title="Working" /> : <span className="s-meta">{when(s.updatedAt)}</span>}
+                  {s.shared && <span className="s-by">{s.shared.ownerName}</span>}
+                  {s.busyBy ? <span className="running-dot" title={`${s.busyBy} is working in this session`} /> : runningIds.has(s.id) ? <span className={`running-dot ${ultraIds.has(s.id) ? 'ultra' : ''}`} title="Working" /> : <span className="s-meta">{when(s.updatedAt)}</span>}
                   <button
                     className="s-act"
                     title="Rename"

@@ -16,6 +16,7 @@ const { McpManager } = require('./agent/mcp');
 const { fileToBlocks, dataToBlocks } = require('./agent/attachments');
 const voice = require('./agent/voice');
 const { FunASR } = require('./agent/funasr');
+const { ClaudeImport } = require('./claude-import');
 const THEMES = require('./themes.json');
 const { killAllBackground, detectShell, listBackground, killBackground } = require('./agent/tools/shell');
 const { BrowserController } = require('./browser');
@@ -228,6 +229,7 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   if (remote) remote.broadcast(channel, payload);
   if (channel === 'agent:event' && payload) noteEvent(payload);
+  if (channel === 'sessions:changed' && team && !(payload && payload.fromTeam)) team.sync.poke();
 }
 
 function sessionTitle(id) {
@@ -280,6 +282,7 @@ async function normalizeImage(data, mediaType) {
 }
 
 function providerCfg(providerId) {
+  if (providerId === 'workspace') return team.provider(); // the shared workspace's API key
   return resolveProvider(providerId, store.getSettings(), (id) => store.getKey(id));
 }
 
@@ -365,6 +368,7 @@ function expandSlash(text, cwd) {
 
 // --------------------------------------------------------------- agent runs
 function startRun(s, blocks, opts = {}) {
+  team.sync.check(s);
   const settings = store.getSettings();
   const cfg = providerCfg(s.provider);
   if (!cfg.noKey && !cfg.apiKey && !cfg.custom) throw new Error(`No API key set for ${cfg.name}. Add one in Settings → Providers.`);
@@ -442,6 +446,8 @@ function startRun(s, blocks, opts = {}) {
   const run = { agent, ac, blocker, session: s, persist };
   runs.set(s.id, run);
   // Saved as running until the run ends, so a crash or a quit mid-run can be offered for resuming.
+  s.lastDir = s.projectDir || '';
+  team.sync.begin(s.id);
   s.runState = { running: true, since: Date.now(), turnId };
   delete s.interrupted;
   persist();
@@ -476,6 +482,7 @@ function startRun(s, blocks, opts = {}) {
     }
     send('agent:event', { sessionId: s.id, type: 'run_end', ...outcome, elapsed: Date.now() - started, usage: s.usage, contextTokens: s.contextTokens });
     if (shared) shared.end(outcome, s.title);
+    if (!quitting) team.sync.end(s.id);
     telemetry.agentEvent({ type: 'run_end', stopReason: outcome.stopReason, elapsed: Date.now() - started }, { sessionId: s.id, model: s.model });
     if (win && !win.isFocused() && Notification.isSupported() && outcome.stopReason !== 'aborted') {
       new Notification({ title: outcome.stopReason === 'error' ? 'K3 Labs hit an error' : 'K3 Labs finished', body: s.title }).show();
@@ -550,6 +557,15 @@ function registerTeam(h) {
   h('team:share', (on) => {
     store.setSettings({ team: { ...store.getSettings().team, shareRuns: on === true } });
     return team.status();
+  });
+  h('team:shareSessions', async (on) => {
+    await team.sync.share(on === true);
+    return team.status();
+  });
+  h('team:shareKey', (id, model) => team.shareKey(id, model));
+  h('team:folder', (id, dir) => {
+    if (!fs.existsSync(dir)) throw new Error('That folder does not exist.');
+    team.sync.setFolder(id, dir);
   });
   h('team:download', async (p) => {
     const r = await team.call('GET', `/api/files/download?path=${encodeURIComponent(p)}`);
@@ -774,7 +790,7 @@ function registerIpc() {
   h('providers:list', () => {
     const keys = store.keyStatus();
     const s = store.getSettings();
-    return Object.values(PRESETS).map((p) => {
+    const own = Object.values(PRESETS).map((p) => {
       const o = s.providers[p.id] || {};
       return {
         id: p.id,
@@ -794,6 +810,7 @@ function registerIpc() {
         tts: p.tts || null,
       };
     });
+    return [...team.listed(), ...own];
   });
 
   // Fetches the provider's live model list and remembers it, so every model the endpoint offers
@@ -802,6 +819,7 @@ function registerIpc() {
     const cfg = providerCfg(providerId);
     if (cfg.custom && !cfg.baseURL) throw new Error('Add the endpoint\'s base URL first.');
     const ids = await getAdapter(cfg.api).listModels(cfg);
+    if (providerId === 'workspace') return (team.models = ids);
     store.setSettings({ providers: { [providerId]: { fetchedModels: ids } } });
     return ids;
   });
@@ -825,6 +843,8 @@ function registerIpc() {
       return { ok: false, error: e.name === 'AbortError' ? 'The collector did not answer in 10 seconds.' : e.message };
     }
   });
+  h('claude:status', () => claudeImport().status());
+  h('claude:import', () => importClaude());
   h('schedules:list', () => {
     const now = new Date();
     return (store.getSettings().schedules || []).map((s) => {
@@ -910,7 +930,10 @@ function registerIpc() {
     return markAttachment(dataToBlocks(item));
   });
 
-  h('sessions:list', () => store.listSessions().map((s) => (runs.has(s.id) ? { ...s, running: true } : s)));
+  h('sessions:list', () => {
+    const { busy, people, me } = team.sync;
+    return store.listSessions().map((s) => (runs.has(s.id) ? { ...s, running: true } : busy[s.id] && busy[s.id] !== me ? { ...s, busyBy: people[busy[s.id]] || 'Someone else' } : s));
+  });
   h('sessions:load', (id) => {
     const s = store.loadSession(id);
     const r = runs.get(id);
@@ -939,6 +962,7 @@ function registerIpc() {
       if (hr.has('SessionEnd')) hr.run('SessionEnd', { reason: 'delete' }, { matchValue: 'delete' }).catch(() => {});
     }
     store.deleteSession(id);
+    team.sync.poke();
     try {
       checkpoints.deleteSession(id);
     } catch {
@@ -949,6 +973,7 @@ function registerIpc() {
     const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     if (!t) throw new Error('A session needs a name.');
     store.renameSession(id, t, 'user');
+    team.sync.poke();
     const r = runs.get(id);
     if (r) {
       r.session.title = t;
@@ -964,6 +989,7 @@ function registerIpc() {
     const now = Date.now();
     const copy = JSON.parse(JSON.stringify({ ...src, ...(r ? { messages: r.agent.messages, archive: r.agent.archive, todos: r.agent.todos } : {}) }));
     delete copy.runState;
+    delete copy.shared; // a fork belongs to whoever made it
     const fork = { ...copy, id: crypto.randomUUID(), title: `${src.title.replace(/ \(fork( \d+)?\)$/, '')} (fork)`, titleSource: 'user', forkedFrom: id, createdAt: now, updatedAt: now };
     store.saveSession(fork);
     return { id: fork.id, title: fork.title };
@@ -1029,6 +1055,9 @@ function registerIpc() {
     for (const a of req.attachments || []) blocks.push(...(a.blocks || []));
     if (text.trim()) blocks.push({ type: 'text', text });
     if (!blocks.length) throw new Error('Nothing to send.');
+    team.sync.check(s);
+    // Someone else ran this last, on their own computer: the paths in it are theirs.
+    if (s.lastDir && s.projectDir && s.lastDir !== s.projectDir) blocks.unshift({ type: 'text', text: `[K3 Labs] This conversation now continues on another computer. The project folder here is ${s.projectDir}. Earlier paths under ${s.lastDir} mean the same files inside this folder, and their content may differ, so read a file before changing it.` });
     store.saveSession(s);
     if (existing) echo(s.id, false);
     startRun(s, blocks, { typed: String(req.text || '').trim() });
@@ -1592,13 +1621,20 @@ app.whenReady().then(async () => {
   setupGuard();
   funasr = new FunASR({ dir: process.env.K3_FUNASR_DIR || path.join(app.getPath('userData'), 'funasr') });
   funasr.on('change', (s) => send('voice:engine', s));
-  team = new TeamClient({ store, emit: send, log: (line) => console.log(line) });
+  team = new TeamClient({
+    store,
+    emit: send,
+    log: (line) => console.log(line),
+    isBusy: (id) => runs.has(id),
+    onSessions: (ids) => send('sessions:changed', { fromTeam: true, replaced: ids }),
+  });
   registerIpc();
   setupRemote();
   buildMenu();
   createWindow();
   browser = new BrowserController({ getWin: () => win, emit: send });
   updater.init({ app, emit: send, selftest: SELFTEST });
+  if (store.getSettings().claudeSync && !SELFTEST) setTimeout(() => importClaude().catch(() => {}), 10000);
   syncMcp(store.getSettings().lastProject).catch(() => {});
   team.connect();
   // The first canary, in the background, so a swapped model shows before the first message.
@@ -1645,6 +1681,24 @@ function runSchedule(sched, reason = 'scheduled') {
   send('sessions:changed', { id: s.id, title: s.title });
   if (Notification.isSupported()) new Notification({ title: 'K3 Labs started a scheduled task', body: sched.name || sched.prompt.slice(0, 80) }).show();
   return s.id;
+}
+
+let claudeImporter = null;
+function claudeImport() {
+  if (!claudeImporter) {
+    claudeImporter = new ClaudeImport({
+      store,
+      isBusy: (id) => runs.has(id),
+      onChange: (progress, result) => {
+        send('claude:changed', progress);
+        if (result && result.added + result.updated) send('sessions:changed', {});
+      },
+    });
+  }
+  return claudeImporter;
+}
+function importClaude() {
+  return claudeImport().run(pick(store.getSettings(), ['provider', 'model', 'effort', 'permissionMode']));
 }
 
 function checkSchedules() {

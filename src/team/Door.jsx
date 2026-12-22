@@ -4,7 +4,7 @@ import Logo from '../components/Logo.jsx';
 // Sign in, or join with an invite code. The desktop app also asks for the workspace's address.
 export default function Door({ invite = '', address, onAddress, note, onSubmit }) {
   const [join, setJoin] = useState(!!invite);
-  const [f, setF] = useState({ name: '', password: '', invite });
+  const [f, setF] = useState({ name: '', password: '', invite, shareSessions: true });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -13,7 +13,7 @@ export default function Door({ invite = '', address, onAddress, note, onSubmit }
     setBusy(true);
     setErr('');
     try {
-      await onSubmit(join ? 'join' : 'login', join ? f : { name: f.name, password: f.password });
+      await onSubmit(join ? 'join' : 'login', join ? f : { name: f.name, password: f.password, shareSessions: f.shareSessions });
     } catch (x) {
       setErr(String(x.message || x));
       setBusy(false);
@@ -54,6 +54,15 @@ export default function Door({ invite = '', address, onAddress, note, onSubmit }
         <input id="door-p" className="input" type="password" value={f.password} autoComplete={join ? 'new-password' : 'current-password'} onChange={set('password')} />
         {join && <span className="help">At least 10 characters.</span>}
       </div>
+      {onAddress && (
+        <label className="tm-check">
+          <input id="door-s" type="checkbox" checked={f.shareSessions} onChange={(e) => setF({ ...f, shareSessions: e.target.checked })} />
+          <span>
+            Share my K3 Labs sessions
+            <span className="tiny">Everyone in the workspace can read and continue all of them, including earlier and imported ones, with the file contents in them. You can turn this off later.</span>
+          </span>
+        </label>
+      )}
       {err && <div className="notice error">{err}</div>}
       <button className="btn primary" type="submit" disabled={busy}>
         {join ? 'Join' : 'Sign in'}

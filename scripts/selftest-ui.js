@@ -79,6 +79,7 @@ function writeSpeechWav(file) {
     K3_SELFTEST_PROJECT: project,
     K3_MOCK_URL: mock.url,
     K3_FAKE_AUDIO: wav,
+    CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
     K3_FUNASR_DIR: path.join(tmp, 'funasr'),
   };
   // A shared workspace with one person already in it, for the window to join as the second.
@@ -88,6 +89,10 @@ function writeSpeechWav(file) {
   const sam = await ws.join({ invite: ws.createInvite().code, name: 'Sam', password: 'selftest password' });
   await ws.saveKey(sam, 'workspace', { provider: 'custom', api: 'openai', baseURL: `${mock.url}/v1`, model: 'mock-coder', apiKey: 'sk-selftest-shared-0000' });
   ws.createWorkflow(sam, { name: 'Plan and review', description: 'Writes a plan, then checks it', steps: [{ name: 'Plan', prompt: '#scenario:team Plan this: {{input}}' }, { name: 'Review', prompt: 'Review the plan.' }] });
+  const { pack } = require('../electron/team-sync');
+  const packed = pack({ title: "Sam's session", projectDir: '/home/sam/sams-app', messages: [{ role: 'user', content: [{ type: 'text', text: 'Written on another computer' }] }] });
+  ws.db.insert('shared_sessions', { id: 'sam-1', owner: sam.id, title: "Sam's session", rev: 1, hash: packed.hash, created_at: Date.now(), updated_at: Date.now(), updated_by: sam.id });
+  ws.db.insert('shared_session_data', { id: 'sam-1', data: require('zlib').gzipSync(packed.body).toString('base64') });
   env.K3_TEAM_INVITE = `http://127.0.0.1:${workspace.port}/#invite=${ws.createInvite(sam.id).code}`;
   delete env.ELECTRON_RUN_AS_NODE;
   console.log(`Running ${packaged ? exe : 'dev build'} - screenshots in ${out}`);

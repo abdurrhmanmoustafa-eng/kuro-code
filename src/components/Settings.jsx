@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Smartphone, Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play, Shield, Webhook, CalendarClock, ShieldCheck, Palette, Check } from '../icons.js';
+import { Smartphone, Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play, Shield, Webhook, CalendarClock, ShieldCheck, Palette, Check, History } from '../icons.js';
 import { api, errMsg } from '../api.js';
 import Logo from './Logo.jsx';
 import { PhoneSettings } from './Remote.jsx';
 import { Permissions, Hooks } from './SecuritySettings.jsx';
 import Schedules from './Schedules.jsx';
+import ClaudeImport from './ClaudeImport.jsx';
 import FilterSettings from './FilterSettings.jsx';
 import { FunAsrInstall } from './VoiceSetup.jsx';
 import { THEMES, applyTheme } from '../theme.js';
@@ -23,6 +24,7 @@ const TABS = [
   { id: 'plugins', label: 'Plugins', icon: Puzzle },
   { id: 'mcp', label: 'MCP servers', icon: Plug },
   { id: 'agents', label: 'Subagents', icon: Bot },
+  { id: 'claude', label: 'Claude Code', icon: History },
   { id: 'phone', label: 'Phone', icon: Smartphone, desktopOnly: true },
   { id: 'about', label: 'About', icon: Info },
 ];
@@ -68,6 +70,7 @@ export default function Settings({ tab, setTab, onClose, settings, saveSettings,
           {tab === 'plugins' && <Plugins toast={toast} info={info} />}
           {tab === 'mcp' && <Mcp projectDir={projectDir} toast={toast} />}
           {tab === 'agents' && <Agents projectDir={projectDir} info={info} />}
+          {tab === 'claude' && <ClaudeImport settings={settings} save={saveSettings} toast={toast} />}
           {tab === 'phone' && <PhoneSettings settings={settings} toast={toast} />}
           {tab === 'about' && <About info={info} />}
         </div>
@@ -84,7 +87,7 @@ function Providers({ providers, reload, settings, saveSettings, toast, info }) {
       <p className="desc">
         Bring your own key for any provider. Keys are stored on this computer {info && info.encrypted ? 'encrypted with your Windows account (DPAPI)' : 'in the app data folder'} and only ever sent to that provider. OpenRouter alone gives you 300+ models with one key; Ollama and LM Studio run models locally for free.
       </p>
-      {providers.map((p) => (
+      {providers.filter((p) => !p.shared).map((p) => (
         <ProviderCard key={p.id} p={p} reload={reload} settings={settings} saveSettings={saveSettings} toast={toast} current={p.id === settings.provider} />
       ))}
     </>

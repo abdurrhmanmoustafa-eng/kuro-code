@@ -80,6 +80,7 @@ code, pre, kbd, .mono { font-family: var(--mono); }
 .session-item:hover { background: var(--surface); color: var(--text); }
 .session-item.active { background: var(--surface-2); color: var(--text); }
 .session-item .s-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+.session-item .s-by { font-size: 10.5px; color: var(--muted, var(--text-2)); background: var(--surface-2); border-radius: 4px; padding: 1px 5px; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-item .s-meta { font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .session-item .s-act { display: none; color: var(--faint); padding: 3px; border-radius: 4px; }
 .session-item:hover .s-act { display: flex; }

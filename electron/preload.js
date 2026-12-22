@@ -19,9 +19,10 @@ const INVOKE = new Set([
   'remote:info', 'remote:setEnabled', 'remote:pair', 'remote:revoke',
   'voice:engine', 'voice:install', 'voice:cancel', 'voice:uninstall',
   'guard:status', 'guard:check', 'guard:settings', 'guard:save',
-  'team:status', 'team:enter', 'team:call', 'team:share', 'team:download',
+  'claude:status', 'claude:import',
+  'team:status', 'team:shareSessions', 'team:shareKey', 'team:folder', 'team:enter', 'team:call', 'team:share', 'team:download',
 ]);
-const EVENTS = new Set(['agent:event', 'mcp:changed', 'selftest', 'update:status', 'sessions:changed', 'browser:state', 'remote:changed', 'schedules:changed', 'guard:changed', 'team:event', 'team:state', 'voice:engine', 'theme:changed']);
+const EVENTS = new Set(['agent:event', 'mcp:changed', 'selftest', 'update:status', 'sessions:changed', 'browser:state', 'remote:changed', 'schedules:changed', 'guard:changed', 'team:event', 'team:state', 'voice:engine', 'theme:changed', 'claude:changed', 'team:key']);
 
 contextBridge.exposeInMainWorld('k3', {
   invoke: (channel, ...args) => (INVOKE.has(channel) ? ipcRenderer.invoke(channel, ...args) : Promise.reject(new Error(`Blocked channel ${channel}`))),

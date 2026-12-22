@@ -30,9 +30,34 @@ const appClient = {
 };
 
 function ShareRuns({ status, onChange }) {
+  const [note, setNote] = useState('');
+  const say = (p) => p.then(() => true).catch((e) => setNote(e.message));
+  const useMine = async () => {
+    const s = await api.invoke('settings:get');
+    setNote('Saving…');
+    if (await say(invoke('team:shareKey', s.provider, s.model).then(unwrap))) setNote('Saved. Everyone here can now pick "Shared workspace key" in the model menu.');
+  };
   return (
     <>
+      <div className="tm-gap">
+        <button className="btn small" id="share-key" onClick={useMine}>
+          Use this app&apos;s current API key as the shared key
+        </button>
+        <div className="tiny">Everyone in the workspace can then use it in K3 Labs, on your bill. They never see the key.</div>
+        {note && <div className="tiny">{note}</div>}
+      </div>
       <h2 className="tm-h">This app&apos;s sessions</h2>
+      {status.oldServer && <div className="notice">The workspace server is an older version. Sessions and the shared key work in the app once its host updates and restarts it.</div>}
+      <div className="tm-toggle">
+        <Toggle on={status.shareSessions} label="Share my K3 Labs sessions" onChange={(on) => say(invoke('team:shareSessions', on).then(onChange))} />
+        <span>
+          Share my K3 Labs sessions
+          <span className="tiny">
+            Everyone here can read and continue all of them, including earlier and imported ones, with the file contents in them. API keys found in them are hidden. Turning this off takes yours back out of the workspace.
+            {status.progress ? ` Syncing ${status.progress.done + 1} of ${status.progress.total}…` : ''}
+          </span>
+        </span>
+      </div>
       <div className="tm-toggle">
         <Toggle on={status.shareRuns} label="Show what I run in K3 Labs in the workspace" onChange={(on) => invoke('team:share', on).then(onChange)} />
         <span>
