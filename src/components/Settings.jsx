@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { Smartphone, Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play, Shield, Webhook, CalendarClock } from '../icons.js';
+import { Smartphone, Coins, KeyRound, Sliders as SlidersHorizontal, Mic, Sparkles, Puzzle, Plug, Bot, Info, X, ExternalLink, FolderOpen, Plus, RotateCw as RefreshCw, Trash as Trash2, GitBranch, Play, Shield, Webhook, CalendarClock, ShieldCheck, Palette, Check } from '../icons.js';
 import { api, errMsg } from '../api.js';
 import Logo from './Logo.jsx';
 import { PhoneSettings } from './Remote.jsx';
 import { Permissions, Hooks } from './SecuritySettings.jsx';
 import Schedules from './Schedules.jsx';
+import FilterSettings from './FilterSettings.jsx';
+import { FunAsrInstall } from './VoiceSetup.jsx';
+import { THEMES, applyTheme } from '../theme.js';
 
 const TABS = [
   { id: 'providers', label: 'Providers & keys', icon: KeyRound },
   { id: 'general', label: 'General', icon: SlidersHorizontal },
+  { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'filter', label: 'Model filter', icon: ShieldCheck },
   { id: 'usage', label: 'Usage & limits', icon: Coins },
   { id: 'permissions', label: 'Permissions', icon: Shield },
   { id: 'hooks', label: 'Hooks', icon: Webhook },
@@ -52,6 +57,8 @@ export default function Settings({ tab, setTab, onClose, settings, saveSettings,
           </button>
           {tab === 'providers' && <Providers providers={providers} reload={reloadProviders} settings={settings} saveSettings={saveSettings} toast={toast} model={model} info={info} />}
           {tab === 'general' && <General settings={settings} save={saveSettings} info={info} providers={providers} />}
+          {tab === 'appearance' && <Appearance settings={settings} save={saveSettings} />}
+          {tab === 'filter' && <FilterSettings toast={toast} />}
           {tab === 'usage' && <Usage settings={settings} save={saveSettings} providers={providers} />}
           {tab === 'permissions' && <Permissions projectDir={projectDir} toast={toast} />}
           {tab === 'hooks' && <Hooks projectDir={projectDir} toast={toast} />}
@@ -303,6 +310,42 @@ function General({ settings, save, info, providers }) {
       <ToggleRow label="Load Claude Code skills, commands, agents and plugins" help="Also read ~/.claude and <project>/.claude folders, so your existing Claude Code setup works in K3 Labs." on={settings.claudeCompat} onChange={(v) => save({ claudeCompat: v })} />
       <CodeIntelligence settings={settings} save={save} />
       <TelemetryCard settings={settings} save={save} />
+    </>
+  );
+}
+
+function Appearance({ settings, save }) {
+  return (
+    <>
+      <h2>Appearance</h2>
+      <p className="desc">A theme changes the whole app, and your phone if you paired one.</p>
+      <div className="themes" role="radiogroup" aria-label="Theme">
+        {Object.entries(THEMES).map(([id, t]) => {
+          const on = settings.theme === id;
+          return (
+            <button
+              key={id}
+              className={`theme ${on ? 'on' : ''}`}
+              role="radio"
+              aria-checked={on}
+              onClick={() => {
+                applyTheme(id);
+                save({ theme: id });
+              }}
+            >
+              <span className="theme-swatch">
+                {t.colors.map((c) => (
+                  <span key={c} style={{ background: c }} />
+                ))}
+              </span>
+              <span className="theme-name">
+                {t.name} {id === 'slate' && <span className="tiny">Default</span>} {on && <Check size={14} trigger="none" />}
+              </span>
+              <span className="theme-about">{t.about}</span>
+            </button>
+          );
+        })}
+      </div>
     </>
   );
 }
@@ -608,6 +651,12 @@ function TelemetryCard({ settings, save }) {
 function Voice({ settings, save, providers }) {
   const v = settings.voice || {};
   const [voices, setVoices] = useState([]);
+  const [engine, setEngine] = useState(null);
+  const local = v.sttProvider === 'funasr';
+  useEffect(() => {
+    api.invoke('voice:engine').then(setEngine).catch(() => {});
+    return api.on('voice:engine', setEngine);
+  }, []);
   useEffect(() => {
     const load = () => setVoices(window.speechSynthesis ? window.speechSynthesis.getVoices() : []);
     load();
@@ -620,24 +669,42 @@ function Voice({ settings, save, providers }) {
   return (
     <>
       <h2>Voice</h2>
-      <p className="desc">Talk to K3 Labs. Use the microphone button to dictate, or switch on Voice mode in the top bar for a hands-free conversation: it listens, sends when you pause, and reads the answer aloud.</p>
+      <p className="desc">Talk to K3 Labs. Use the microphone button to dictate, or press Ctrl+Shift+V for a hands-free conversation: it listens, sends when you pause, and reads the answer aloud.</p>
       <div className="row2">
         <div className="field">
           <label>Speech-to-text provider</label>
           <select className="select" value={v.sttProvider} onChange={(e) => set({ sttProvider: e.target.value, sttModel: '' })}>
+            <option value="funasr">FunASR (on this PC, free)</option>
             {stt.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} {p.hasKey || p.noKey ? '' : '(no key yet)'}
               </option>
             ))}
           </select>
-          <span className="help">Uses the provider's /audio/transcriptions endpoint with your key.</span>
+          <span className="help">{local ? 'Runs on your PC. No key, and your recordings stay here.' : "Uses the provider's /audio/transcriptions endpoint with your key."}</span>
         </div>
-        <div className="field">
-          <label>Transcription model</label>
-          <input className="input mono" value={v.sttModel} placeholder={(sttP && sttP.transcription && sttP.transcription.model) || 'whisper-1'} onChange={(e) => set({ sttModel: e.target.value })} />
-        </div>
+        {!local && (
+          <div className="field">
+            <label>Transcription model</label>
+            <input className="input mono" value={v.sttModel} placeholder={(sttP && sttP.transcription && sttP.transcription.model) || 'whisper-1'} onChange={(e) => set({ sttModel: e.target.value })} />
+          </div>
+        )}
       </div>
+      {local && engine && (
+        <div className="card">
+          <div className="card-title">FunASR {engine.installed && <span className="tiny">Installed</span>}</div>
+          <div className="card-sub" style={{ marginBottom: 12 }}>
+            Speech recognition by <a href="https://github.com/modelscope/FunASR" target="_blank" rel="noreferrer">modelscope/FunASR</a> with its SenseVoice model: English, Chinese, Japanese, Korean and Cantonese.
+          </div>
+          {engine.installed ? (
+            <button className="btn small" onClick={() => api.invoke('voice:uninstall').then(setEngine)}>
+              Remove ({Math.round(engine.size / 1e6)} MB)
+            </button>
+          ) : (
+            <FunAsrInstall engine={engine} onInstall={() => api.invoke('voice:install').then(setEngine)} onCancel={() => api.invoke('voice:cancel')} />
+          )}
+        </div>
+      )}
       <div className="row2">
         <div className="field">
           <label>Read replies aloud with</label>

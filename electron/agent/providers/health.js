@@ -14,7 +14,8 @@ const textOf = (r) => (r.content || []).filter((b) => b.type === 'text').map((b)
 
 async function checkModel(cfg, model, { signal } = {}) {
   const adapter = getAdapter(cfg.api);
-  const base = { cfg, model, effort: 'light', settings: { webSearch: false }, signal, onEvent: () => {} };
+  // guard: false = test this exact provider, never the model filter's fallback.
+  const base = { cfg, model, effort: 'light', settings: { webSearch: false }, signal, guard: false, onEvent: () => {} };
   const t0 = Date.now();
   const r = await adapter.streamTurn({
     ...base,

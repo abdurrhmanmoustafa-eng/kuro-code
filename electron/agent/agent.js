@@ -29,6 +29,8 @@ const LOOP_WARN = 3;
 const LOOP_STOP = 6;
 // Polling a background command repeatedly is normal while waiting for it.
 const LOOP_EXEMPT = new Set(['BashOutput', 'TodoWrite']);
+// The only tools a sandboxed run (services.sandboxDir) may use; TodoWrite touches no files.
+const SANDBOX_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'LS', 'Glob', 'Grep']);
 // Replies cut off by the output limit, in a row, before the run stops.
 const MAX_CUTOFFS = 5;
 // Times a Stop hook can send the agent back to work in one run.
@@ -287,7 +289,8 @@ class Agent {
 
   // Instruction files for this project, loaded once per run (they can change between runs).
   instructionFiles() {
-    if (this.isSubagent) return [];
+    // A sandboxed run gets no instruction files: their @imports could reach outside the folder.
+    if (this.isSubagent || this.services.sandboxDir) return [];
     if (!this._instructions) {
       const ext = this.services.extensions;
       this._instructions = loadProjectInstructions(this.cwd, ext && ext.home, { home: this.home, claudeCompat: this.settings.claudeCompat !== false });
@@ -307,7 +310,7 @@ class Agent {
   // The first time the agent reads or edits something in a folder with its own K3.md / CLAUDE.md /
   // AGENTS.md (below the project folder), that file is added to the tool result.
   folderNotes(tu) {
-    if (this.isSubagent && !this.settings.subagentFolderInstructions) return null;
+    if (this.services.sandboxDir || (this.isSubagent && !this.settings.subagentFolderInstructions)) return null;
     const i = tu.input || {};
     const p = i.file_path || i.notebook_path || i.path;
     if (!p || typeof p !== 'string') return null;
@@ -374,6 +377,8 @@ class Agent {
    * included); the permission mode only decides what no rule covers.
    */
   decidePermission(tool, input) {
+    const outside = this.outsideSandbox(tool, input);
+    if (outside) return { action: 'deny', source: 'sandbox', reason: outside };
     let ev = { decision: null };
     try {
       ev = permissions.evaluate({ toolName: tool.name, input, rules: this.rules, cwd: this.cwd, home: this.home, protectedPaths: this.services.protectedPaths || [], resolve: resolvePath });
@@ -382,6 +387,26 @@ class Agent {
     }
     if (ev.decision) return { action: ev.decision, ...ev };
     return { action: this.needsApproval(tool, input) ? 'ask' : 'allow', source: 'mode', risk: ev.risk || null };
+  }
+
+  // services.sandboxDir (the team server) limits a run to file tools inside one folder. It is checked
+  // before every rule and mode, so nothing in the folder or the settings can widen it.
+  outsideSandbox(tool, input) {
+    const dir = this.services.sandboxDir;
+    if (!dir) return null;
+    if (tool.name === 'TodoWrite') return null;
+    if (!SANDBOX_TOOLS.has(tool.name)) return `${tool.name} is not available in this workspace.`;
+    const only = 'Only files inside the shared workspace folder can be used.';
+    for (const p of [input.file_path, input.notebook_path, input.path]) {
+      if (p == null || p === '') continue;
+      try {
+        if (!permissions.isInsideReal(resolvePath(this.cwd, p), dir)) return only;
+      } catch {
+        return only;
+      }
+    }
+    for (const g of [tool.name === 'Glob' ? input.pattern : null, input.glob]) if (g && (/\.\./.test(g) || /^([a-z]:|[\\/~])/i.test(String(g).trim()))) return only;
+    return null;
   }
 
   logPermission(entry) {
@@ -778,7 +803,7 @@ class Agent {
           onEvent: quiet ? () => {} : (e) => this.emit(e),
         });
         if (retried) this.emit({ type: 'retry', id: retryId, state: 'ok', attempt: retried, max: maxRetries });
-        this.emit({ type: 'call_usage', provider: this.cfg.id, model: this.model, usage: r.usage });
+        this.emit({ type: 'call_usage', provider: this.cfg.id, model: r.guard && r.guard.via === 'fallback' ? r.guard.requested : this.model, usage: r.usage, guard: r.guard || null });
         return r;
       } catch (err) {
         if (signal && signal.aborted) {
@@ -982,6 +1007,7 @@ class Agent {
         continue;
       }
       if (!st.isFile() || st.size > 15000 || total + st.size > 40000) continue;
+      if (this.services.sandboxDir && !permissions.isInsideReal(f, this.services.sandboxDir)) continue;
       if (permissions.sensitivePath(f, { cwd: this.cwd, home: this.home, protectedPaths: this.services.protectedPaths || [] })) continue;
       let text;
       try {
@@ -1266,10 +1292,11 @@ const TodoWrite = {
   readOnly: true,
   meta: true,
   description:
-    'Create or update your todo list for the current task. Send the full list every time. Use it for any task with three or more steps; keep exactly one item in_progress and mark items completed as soon as they are done.',
+    'Create or update your todo list for the current task. The user sees it as a card and follows your progress on it, so send it before you start working and again each time a step starts or finishes. Send the full list every time. Use it for any task with three or more steps; keep exactly one item in_progress and mark items completed as soon as they are done. Keep each item to a short phrase of at most eight words.',
   input_schema: {
     type: 'object',
     properties: {
+      intro: { type: 'string', description: 'One short sentence telling the user what you are about to do. Shown above the list.' },
       todos: {
         type: 'array',
         items: {
@@ -1506,21 +1533,81 @@ const SkillTool = {
   },
 };
 
+// Models send this in several shapes (one bare question, a list, options as text, as objects or as
+// JSON inside a string). All become [{ question, header, options: [{ label, description }], multiSelect }].
+function readQuestions(input) {
+  const parse = (v) => {
+    if (typeof v !== 'string' || !/^\s*[[{]/.test(v)) return v;
+    try {
+      return JSON.parse(v);
+    } catch {
+      return v;
+    }
+  };
+  const str = (v, max) => String(v == null ? '' : v).trim().slice(0, max);
+  return (Array.isArray(input.questions) ? input.questions : [input])
+    .map(parse)
+    .map((q) => (typeof q === 'string' ? { question: q } : q || {}))
+    .map((q) => {
+      const options = parse(q.options);
+      const seen = new Set();
+      return {
+        question: str(q.question, 1000),
+        header: str(q.header, 24),
+        options: (Array.isArray(options) ? options : [])
+          .map((o) => (o && typeof o === 'object' ? { label: str(o.label || o.value || o.title, 160), description: str(o.description, 400) } : { label: str(o, 160), description: '' }))
+          .filter((o) => o.label && !seen.has(o.label) && seen.add(o.label))
+          .slice(0, 6),
+        multiSelect: q.multiSelect === true,
+      };
+    })
+    .filter((q) => q.question)
+    .slice(0, 4);
+}
+
 const AskUser = {
   name: 'AskUser',
   meta: true,
-  description: 'Ask the user a question when you genuinely cannot proceed without their decision (for example, choosing between materially different approaches). Offer 2-4 short options when you can.',
+  description:
+    'Ask the user one to four questions and wait for the answers. They pop up as a card with your options as buttons, and the user can always type their own answer or skip, so do not add an "Other" option. ' +
+    'Use it when the decision is really theirs and changes what you do next: a request that can be read in different ways, approaches with different trade-offs, a preference only they know. Ask before you start building, not halfway, and put related questions in one call. ' +
+    'Do not ask what the code or a sensible default can tell you, and do not ask for permission to run a tool: approvals handle that. If you recommend an option, put it first and end its label with "(Recommended)".',
   input_schema: {
     type: 'object',
-    properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } },
-    required: ['question'],
+    properties: {
+      questions: {
+        type: 'array',
+        description: 'One to four questions',
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string', description: 'The full question. It must make sense on its own.' },
+            header: { type: 'string', description: 'A one- or two-word label, such as "Database"' },
+            options: {
+              type: 'array',
+              description: 'Two to four different choices',
+              items: { type: 'object', properties: { label: { type: 'string', description: 'The choice, in one to five words' }, description: { type: 'string', description: 'What choosing it means' } }, required: ['label'] },
+            },
+            multiSelect: { type: 'boolean', description: 'True if several options can be chosen together' },
+          },
+          required: ['question', 'options'],
+        },
+      },
+    },
+    // "questions" is not marked required: run() also accepts one bare question, and explains what is missing.
   },
-  summarize: (i) => i.question,
+  summarize: (i) => readQuestions(i).map((q) => q.question).join(' · '),
   async run(input, ctx) {
-    ctx.agent.fireHook('Notification', { message: `K3 Labs has a question: ${String(input.question).slice(0, 200)}`, notification_type: 'question' });
-    const answer = await ctx.agent.hooks.askUser({ agentId: ctx.agent.id, toolUseId: ctx.toolUseId, question: input.question, options: input.options || [] });
-    if (answer == null) return { isError: true, content: 'The user did not answer.' };
-    return { content: `The user answered: ${answer}` };
+    const questions = readQuestions(input);
+    if (!questions.length) return { isError: true, content: 'AskUser needs at least one question: { "questions": [{ "question": "...", "options": [{ "label": "..." }] }] }' };
+    ctx.agent.fireHook('Notification', { message: `K3 Labs has a question: ${questions[0].question.slice(0, 200)}`, notification_type: 'question' });
+    const r = await ctx.agent.hooks.askUser({ agentId: ctx.agent.id, toolUseId: ctx.toolUseId, questions });
+    if (typeof r === 'string' && r.trim()) return { content: `The user answered: ${r}` };
+    if (r && r.message) return { content: `Instead of picking an answer, the user wrote:\n${r.message}` };
+    const answers = (r && r.answers) || [];
+    const said = questions.map((q, i) => [...((answers[i] && answers[i].selected) || []), answers[i] && answers[i].other].filter(Boolean).join(', '));
+    if (!said.some(Boolean)) return { content: 'The user skipped the question. Make the most sensible choice yourself, say which you chose, and carry on.' };
+    return { content: `The user answered:\n${questions.map((q, i) => `- ${q.question}\n  ${said[i] || '(skipped: choose for them)'}`).join('\n')}` };
   },
 };
 

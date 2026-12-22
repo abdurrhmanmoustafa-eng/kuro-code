@@ -164,6 +164,7 @@ async function main(argv = process.argv.slice(2), io = { out: process.stdout, er
   if (o.outputFormat !== 'text') io.out.write(`${JSON.stringify({ type: 'result', ...r })}\n`);
   else {
     if (r.result) io.out.write(`${r.result.trim()}\n`);
+    for (const n of r.filter ? r.filter.notes : []) io.err.write(`! Model filter: ${n}\n`);
     if (r.error) io.err.write(`k3: ${r.error}\n`);
   }
   return r.isError ? 1 : 0;

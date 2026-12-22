@@ -203,9 +203,21 @@ function resolveModel(cfg, requested, fallback) {
   return { model: fallback, note: `"${r}" is not a model ${cfg.name || 'this provider'} offers, so it uses ${fallback}` };
 }
 
-function getAdapter(api) {
+function rawAdapter(api) {
   if (api === 'anthropic') return require('./anthropic');
   return require('./openai');
 }
 
-module.exports = { PRESETS, resolveProvider, resolveModel, getAdapter, contextWindowFor };
+// Every AI request in K3 Labs goes through getAdapter().streamTurn, so a middleware set here sees
+// all of them: the chat, subagents, titles, side questions, the command line and the team server.
+let middleware = null; // (request, api) => result
+function setRequestMiddleware(fn) {
+  middleware = fn;
+}
+
+function getAdapter(api) {
+  const adapter = rawAdapter(api);
+  return middleware ? { ...adapter, streamTurn: (req) => middleware(req, api) } : adapter;
+}
+
+module.exports = { PRESETS, resolveProvider, resolveModel, getAdapter, rawAdapter, setRequestMiddleware, contextWindowFor };

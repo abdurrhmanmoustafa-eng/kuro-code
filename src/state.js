@@ -37,7 +37,7 @@ function agentOf(view, agentId) {
 
 export function summarizeInput(name, input = {}) {
   if (!input || typeof input !== 'object') return '';
-  return input.file_path || input.command || input.pattern || input.url || input.path || input.skill || input.description || input.question || (input.todos ? `${input.todos.length} items` : '') || '';
+  return input.file_path || input.command || input.pattern || input.url || input.path || input.skill || input.description || (input.questions && input.questions[0] && input.questions[0].question) || input.question || (input.todos ? `${input.todos.length} items` : '') || '';
 }
 
 // Apply one agent event to a view.
@@ -173,7 +173,7 @@ export function applyEvent(view, e) {
     case 'plan_review':
       break;
     case 'ask_request':
-      view.items.push({ kind: 'ask', id: e.requestId, requestId: e.requestId, question: e.question, options: e.options || [], resolved: false });
+      view.items.push({ kind: 'ask', id: e.requestId, requestId: e.requestId, questions: e.questions || [], resolved: false });
       break;
     case 'request_resolved': {
       const it = view.items.find((x) => x.requestId === e.requestId);

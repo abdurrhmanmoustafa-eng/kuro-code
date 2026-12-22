@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const fg = require('fast-glob');
 const { IGNORE_GLOBS, IMAGE_TYPES, resolvePath, isBinary, truncateMiddle, displayPath, statSafe } = require('./util');
+const { isInsideReal } = require('../permissions');
 
 const SECRET_NAME = /^(\.env(\..+)?|id_(rsa|ed25519|ecdsa)[^/]*|.+\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|\.npmrc|\.pypirc)$/i;
 const SECRET_OK = /\.env\.(example|sample|template|dist|defaults)$/i;
@@ -394,6 +395,12 @@ function safeRead(file) {
 }
 const cap = (s) => (s && s.length > 200000 ? s.slice(0, 200000) : s);
 
+// In a sandboxed run, drop anything a pattern found outside the folder (braces and links can get there).
+const inSandbox = (ctx, files) => {
+  const dir = ctx.services && ctx.services.sandboxDir;
+  return dir ? files.filter((f) => isInsideReal(path.normalize(f), dir)) : files;
+};
+
 const LS = {
   name: 'LS',
   readOnly: true,
@@ -430,7 +437,7 @@ const Glob = {
   summarize: (i) => i.pattern,
   async run(input, ctx) {
     const base = resolvePath(ctx.cwd, input.path || '.');
-    const files = await fg(input.pattern, { cwd: base, ignore: IGNORE_GLOBS, dot: true, absolute: true, onlyFiles: true, suppressErrors: true, followSymbolicLinks: false });
+    const files = inSandbox(ctx, await fg(input.pattern, { cwd: base, ignore: IGNORE_GLOBS, dot: true, absolute: true, onlyFiles: true, suppressErrors: true, followSymbolicLinks: false }));
     const withTime = files.map((f) => ({ f: path.normalize(f), t: (statSafe(f) || {}).mtimeMs || 0 })).sort((a, b) => b.t - a.t);
     const shown = withTime.slice(0, 250).map((x) => displayPath(x.f, ctx.cwd));
     if (!shown.length) return { content: 'No files found.' };
@@ -475,7 +482,7 @@ const Grep = {
     else {
       let g = input.glob || '**/*';
       if (input.glob && !input.glob.includes('/')) g = `**/${input.glob}`;
-      files = await fg(g, { cwd: base, ignore: IGNORE_GLOBS, dot: true, absolute: true, onlyFiles: true, suppressErrors: true });
+      files = inSandbox(ctx, await fg(g, { cwd: base, ignore: IGNORE_GLOBS, dot: true, absolute: true, onlyFiles: true, suppressErrors: true }));
     }
     // Searching a folder never reads credentials files (.env, private keys); name one to search it,
     // which goes through the approval for secrets files.

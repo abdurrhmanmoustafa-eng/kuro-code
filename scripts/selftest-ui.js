@@ -57,7 +57,16 @@ function writeSpeechWav(file) {
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(out, { recursive: true });
   const wav = path.join(tmp, 'speech.wav');
-  writeSpeechWav(wav);
+  // K3_SELFTEST_SPEECH: a WAV of someone talking, used as the microphone instead of a made-up sound.
+  // Three seconds of silence follow it, because the clip repeats and hands-free mode sends at a pause.
+  if (process.env.K3_SELFTEST_SPEECH) {
+    const speech = fs.readFileSync(process.env.K3_SELFTEST_SPEECH);
+    const data = speech.indexOf('data');
+    const all = Buffer.concat([speech, Buffer.alloc(speech.readUInt32LE(28) * 3)]);
+    all.writeUInt32LE(all.length - 8, 4);
+    all.writeUInt32LE(all.length - data - 8, data + 4);
+    fs.writeFileSync(wav, all);
+  } else writeSpeechWav(wav);
 
   const mock = await startMockServer({});
   mock.state.delayMs = 350;
@@ -70,7 +79,16 @@ function writeSpeechWav(file) {
     K3_SELFTEST_PROJECT: project,
     K3_MOCK_URL: mock.url,
     K3_FAKE_AUDIO: wav,
+    K3_FUNASR_DIR: path.join(tmp, 'funasr'),
   };
+  // A shared workspace with one person already in it, for the window to join as the second.
+  const { readConfig } = require('../server/config');
+  const workspace = await require('../server').startServer(readConfig({ PORT: '0', DATA_DIR: path.join(tmp, 'workspace'), ALLOW_PRIVATE_URLS: '1', CANARY: 'off' }));
+  const ws = workspace.workspace;
+  const sam = await ws.join({ invite: ws.createInvite().code, name: 'Sam', password: 'selftest password' });
+  await ws.saveKey(sam, 'workspace', { provider: 'custom', api: 'openai', baseURL: `${mock.url}/v1`, model: 'mock-coder', apiKey: 'sk-selftest-shared-0000' });
+  ws.createWorkflow(sam, { name: 'Plan and review', description: 'Writes a plan, then checks it', steps: [{ name: 'Plan', prompt: '#scenario:team Plan this: {{input}}' }, { name: 'Review', prompt: 'Review the plan.' }] });
+  env.K3_TEAM_INVITE = `http://127.0.0.1:${workspace.port}/#invite=${ws.createInvite(sam.id).code}`;
   delete env.ELECTRON_RUN_AS_NODE;
   console.log(`Running ${packaged ? exe : 'dev build'} - screenshots in ${out}`);
   const child = spawn(exe, args, { env, stdio: 'inherit' });
@@ -90,6 +108,7 @@ function writeSpeechWav(file) {
     console.log(`\n${res.passed} passed, ${res.failed} failed`);
     for (const r of res.results.filter((x) => !x.ok)) console.log(`  FAIL ${r.name}: ${r.detail}`);
   }
+  await workspace.stop();
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   process.exit(code || (res && res.failed ? 1 : 0));
 })();

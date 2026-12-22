@@ -164,6 +164,7 @@ async function streamTurn({ cfg, model, system, messages, tools, effort, signal,
         raw: msg.content,
         provider: 'anthropic',
         model: msg.model || model,
+        served: msg.model || null, // what the server says answered
         stopReason: msg.stop_reason,
         stopDetails: msg.stop_details || null,
         usage: { input, output: u.output_tokens || 0, cacheRead: u.cache_read_input_tokens || 0 },

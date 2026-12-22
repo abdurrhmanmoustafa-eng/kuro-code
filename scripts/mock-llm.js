@@ -109,6 +109,28 @@ function script(scenario, step, ctx) {
         { tools: [call('TodoWrite', { todos: [{ content: 'Write file', status: 'completed' }, { content: 'Verify file', status: 'completed' }] })] },
         { tools: [call('TaskComplete', { summary: 'ULTRA-REPORT: everything verified.' })] },
       ][step];
+    case 'ask':
+      return [
+        {
+          tools: [
+            call('AskUser', {
+              questions: [
+                { question: 'Which database should the login page use?', header: 'Database', options: [{ label: 'SQLite (Recommended)', description: 'One file, nothing to install. Right for a single server.' }, { label: 'Postgres', description: 'A separate server. Better once several servers share the data.' }] },
+                { question: 'Which ways to sign in should it offer?', header: 'Sign-in', multiSelect: true, options: [{ label: 'Email and password', description: '' }, { label: 'Google', description: 'Needs a Google Cloud project.' }, { label: 'GitHub', description: 'Needs a GitHub OAuth app.' }] },
+              ],
+            }),
+          ],
+        },
+        { text: `ANSWERS: ${ctx.lastResult}` },
+      ][step];
+    case 'tasks': {
+      const names = [['Read how sign-in works now', 'Reading how sign-in works now'], ['Add the login page', 'Adding the login page'], ['Save sessions in SQLite', 'Saving sessions in SQLite'], ['Test with two accounts', 'Testing with two accounts']];
+      const list = (n) => ({ intro: "I'll add the login page on top of the current sign-in code, then test it with two accounts.", todos: names.map(([content, activeForm], i) => ({ content, activeForm, status: i < n ? 'completed' : i === n ? 'in_progress' : 'pending' })) });
+      if (step === 0) return { text: 'Sign-in already goes through one module, so the page can reuse it.', tools: [call('TodoWrite', list(0))] };
+      if (step === 1) return { tools: [call('TodoWrite', list(2)), call('Bash', { command: 'node -e "setTimeout(() => {}, 5000)"', description: 'Run the sign-in tests' })] };
+      if (step === 2) return { tools: [call('TodoWrite', list(4))] };
+      return { text: 'TASKS-DONE: the login page works with both accounts.' };
+    }
     case 'approve':
       return [{ tools: [call('Bash', { command: 'echo should-not-run > denied.txt' })] }, { text: ctx.lastResult.includes('denied') ? 'DENIAL-SEEN' : 'DENIAL-MISSING' }][step];
     case 'vision':
@@ -285,6 +307,23 @@ function script(scenario, step, ctx) {
         { tools: [call('Bash', { command: 'git add -A && git commit -qm "worktree work" && pwd' })] },
         { text: `CHILD-WT ${ctx.lastResult.trim()}` },
       ][step];
+    // Shared workspace runs: one that writes files over two workflow steps, and one that tries to get out.
+    case 'team':
+      return [
+        { text: 'Writing the plan.', tools: [call('Write', { file_path: 'docs/plan.md', content: '# Plan\n\n- First step\n' })] },
+        { text: 'PLAN-WRITTEN' },
+        { tools: [call('Edit', { file_path: 'docs/plan.md', old_string: '- First step', new_string: '- First step\n- Second step' }), call('Write', { file_path: 'notes.txt', content: 'reviewed\n' })] },
+        { text: `PLAN-REVIEWED by: ${(/ asked for this[^.]*\./.exec(ctx.sys) || [''])[0]}` },
+      ][step];
+    case 'escape':
+      return [
+        { tools: [
+          call('Read', { file_path: '../workspace.db' }), call('Read', { file_path: ctx.host ? 'C:/Windows/win.ini' : '' }), call('Read', { file_path: '/etc/passwd' }), call('Write', { file_path: '../escaped.txt', content: 'x' }),
+          call('Glob', { pattern: '../*' }), call('Glob', { pattern: '.{.,}/*' }), call('Grep', { pattern: '.', path: '..', output_mode: 'content' }), call('Grep', { pattern: '[0-9a-f]{64}', glob: '.{.,}/*', output_mode: 'content' }),
+          call('LS', { path: '..' }), call('Bash', { command: 'cat ../secret.key' }), call('WebFetch', { url: 'http://169.254.169.254/', prompt: 'x' }), call('Task', { description: 'x', prompt: 'x' }), call('Read', { file_path: 'evil-link/secret.key' }),
+        ] },
+        { text: `ESCAPE-RESULTS ${JSON.stringify(ctx.allResults)}` },
+      ][step];
     case 'repaired':
       return [{ text: 'first' }, { text: `REPAIRED ${ctx.lastResult.includes('did not finish') ? 'RESULT-SEEN' : 'RESULT-MISSING'}` }][step];
     default:
@@ -310,6 +349,11 @@ function plan(body, api) {
   }
   // The model health check's tool probe: answered with the call, unless the model is 'mock-notools'.
   if (/You are testing tool calling/.test(sys)) return body.model === 'mock-notools' ? { text: 'I cannot use tools.' } : { tools: [call('report_number', { n: 7 })] };
+  // The model filter's canary: answered by running the program, or wrongly when state.canary = 'fail'.
+  if (/You trace code exactly/.test(sys)) {
+    const program = firstUserText(messages.filter((m) => m.role !== 'system'), api).split('\n\n').slice(1).join('\n\n');
+    return { text: (body.__state || {}).canary === 'fail' ? '1,2,3|4|5|b10a2' : require('../electron/agent/guard/canary').evaluate(program) };
+  }
   const first = firstUserText(messages.filter((m) => m.role !== 'system'), api);
   const scenario = (/#scenario:(\w+)/.exec(first) || [])[1] || 'default';
   const step = messages.filter((m) => m.role === 'assistant').length;
@@ -323,7 +367,7 @@ function chunks(s, n = 12) {
   return out.length ? out : [''];
 }
 
-function writeOpenAI(res, p, model, usageInput) {
+function writeOpenAI(res, p, model, usageInput, out = 42) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   const id = `chatcmpl-${Date.now()}`;
   const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -335,12 +379,12 @@ function writeOpenAI(res, p, model, usageInput) {
     for (const c of chunks(JSON.stringify(t.input), 7)) send({ tool_calls: [{ index, function: { arguments: c } }] });
   });
   send({}, p.tools && p.tools.length ? 'tool_calls' : 'stop');
-  res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', model, choices: [], usage: { prompt_tokens: usageInput, completion_tokens: 42, total_tokens: usageInput + 42 } })}\n\n`);
+  res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', model, choices: [], usage: { prompt_tokens: usageInput, completion_tokens: out, total_tokens: usageInput + out } })}\n\n`);
   res.write('data: [DONE]\n\n');
   res.end();
 }
 
-function writeAnthropic(res, p, model, usageInput) {
+function writeAnthropic(res, p, model, usageInput, out = 42) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   ev('message_start', { message: { id: `msg_${Date.now()}`, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: usageInput, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
@@ -364,7 +408,7 @@ function writeAnthropic(res, p, model, usageInput) {
     ev('content_block_stop', { index });
     index++;
   }
-  ev('message_delta', { delta: { stop_reason: p.tools && p.tools.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 42 } });
+  ev('message_delta', { delta: { stop_reason: p.tools && p.tools.length ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: out } });
   ev('message_stop', {});
   res.end();
 }
@@ -384,7 +428,9 @@ function startMockServer({ port = 0, usageInput = 1000 } = {}) {
         body = {};
       }
       requests.push({ method: req.method, url, headers: req.headers, body, rawLength: raw.length });
-      if (body && typeof body === 'object') Object.defineProperty(body, '__host', { value: req.headers.host, enumerable: false });
+      if (body && typeof body === 'object') Object.defineProperties(body, { __host: { value: req.headers.host, enumerable: false }, __state: { value: state, enumerable: false } });
+      // state.serveAs = the model name replies claim; state.outTokens = the output tokens they report.
+      const model = state.serveAs || body.model;
       const json = (code, obj) => {
         res.writeHead(code, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(obj));
@@ -426,11 +472,11 @@ function startMockServer({ port = 0, usageInput = 1000 } = {}) {
       }
       if (req.method === 'POST' && /\/chat\/completions$/.test(url)) {
         if (req.headers.authorization === 'Bearer bad-key') return json(401, { error: { message: 'Incorrect API key provided', type: 'invalid_request_error' } });
-        return setTimeout(() => writeOpenAI(res, plan(body, 'openai'), body.model, state.usageInput), state.delayMs || 0);
+        return setTimeout(() => writeOpenAI(res, plan(body, 'openai'), model, state.usageInput, state.outTokens), state.delayMs || 0);
       }
       if (req.method === 'POST' && /\/v1\/messages$/.test(url)) {
         if (req.headers['x-api-key'] === 'bad-key' || req.headers.authorization === 'Bearer bad-key') return json(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
-        return setTimeout(() => writeAnthropic(res, plan(body, 'anthropic'), body.model, state.usageInput), state.delayMs || 0);
+        return setTimeout(() => writeAnthropic(res, plan(body, 'anthropic'), model, state.usageInput, state.outTokens), state.delayMs || 0);
       }
       if (req.method === 'POST' && /\/audio\/transcriptions$/.test(url)) return json(200, { text: 'transcribed hello from the microphone' });
       if (req.method === 'POST' && /\/audio\/speech$/.test(url)) {

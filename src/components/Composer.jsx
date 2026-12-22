@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Paperclip, Mic, ArrowUp, X, FileText, ImageIcon, Folder, Zap, LoaderCircle } from '../icons.js';
 import { ModelPicker, EffortPicker, ModePicker } from './Pickers.jsx';
+import { activity } from './Tasks.jsx';
+import { toolLabel } from './Chat.jsx';
 
 function fmtElapsed(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -31,7 +33,7 @@ function ContextRing({ used, total }) {
 export default function Composer(props) {
   const {
     view, running, effort, setEffort, mode, setMode, providers, provider, model, setModel, onOpenSettings, fetchModels,
-    attachments, removeAttachment, onAttachClick, onPasteFiles, onSend, onStop, commands, voice, voiceMode, onDictate, contextWindow, onModelError,
+    attachments, removeAttachment, onAttachClick, onPasteFiles, onSend, onStop, commands, voice, voiceMode, onDictate, contextWindow, onModelError, dock,
   } = props;
   const [text, setText] = useState('');
   const [sel, setSel] = useState(0);
@@ -117,6 +119,7 @@ export default function Composer(props) {
   };
 
   const elapsed = running && view && view.startedAt ? Math.max(0, Math.max(now, Date.now()) - view.startedAt) : 0;
+  const doing = running && view && !view.compacting ? activity(view, toolLabel) : '';
   const dictating = voice.state === 'listening' && !voiceMode;
 
   return (
@@ -130,13 +133,17 @@ export default function Composer(props) {
                 <Zap size={12} /> ULTRACODE
               </span>
             )}
-            <span>
-              {view && view.compacting ? 'Summarizing context' : ultra ? 'Working on its own' : 'Working'} · {fmtElapsed(elapsed)} · turn {view ? view.turn : 0}
+            <span className="doing" title={doing}>
+              {doing || (view && view.compacting ? 'Summarizing context' : ultra ? 'Working on its own' : 'Working')}
+            </span>
+            <span className="run-meta">
+              {fmtElapsed(elapsed)} · turn {view ? view.turn : 0}
               {view && view.totalOutput ? ` · ${fmtTok(view.totalInput + view.totalOutput)} tokens` : ''}
             </span>
             <span className="keys">Type to steer · Esc to stop</span>
           </div>
         )}
+        {dock}
         {voiceMode && (
           <div className="voice-dock fade-in">
             <div className={`orb ${voice.state === 'speaking' ? 'speaking' : voice.state === 'transcribing' || running ? 'busy' : ''}`} style={{ transform: voice.state === 'listening' ? `scale(${1 + voice.level * 0.6})` : undefined }} />
@@ -191,7 +198,7 @@ export default function Composer(props) {
             ref={ta}
             rows={1}
             value={text}
-            placeholder={running ? 'Steer K3 Labs while it works…' : ultra ? 'Describe the big task. Ultracode plans it, builds it and checks it…' : 'Ask anything. / for commands and skills'}
+            placeholder={doing === 'Waiting for your answer' ? 'Pick an answer above, or type one here…' : running ? 'Steer K3 Labs while it works…' : ultra ? 'Describe the big task. Ultracode plans it, builds it and checks it…' : 'Ask anything. / for commands and skills'}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

@@ -15,6 +15,8 @@ const { Extensions } = require('./agent/extensions');
 const { McpManager } = require('./agent/mcp');
 const { fileToBlocks, dataToBlocks } = require('./agent/attachments');
 const voice = require('./agent/voice');
+const { FunASR } = require('./agent/funasr');
+const THEMES = require('./themes.json');
 const { killAllBackground, detectShell, listBackground, killBackground } = require('./agent/tools/shell');
 const { BrowserController } = require('./browser');
 const { EFFORTS, ORDER } = require('./agent/effort');
@@ -26,6 +28,8 @@ const { RemoteServer } = require('./remote');
 const permissions = require('./agent/permissions');
 const { HookRunner, loadHooks } = require('./agent/hooks');
 const { LspManager } = require('./agent/lsp');
+const { ModelGuard } = require('./agent/guard');
+const { TeamClient } = require('./team');
 const gitTools = require('./agent/git');
 
 if (process.env.K3_USER_DATA) app.setPath('userData', process.env.K3_USER_DATA);
@@ -55,6 +59,9 @@ let checkpoints = null;
 let memory = null;
 let lsp = null;
 let limitWarnedDay = null;
+let funasr = null; // speech to text on this computer
+let guard = null; // the model filter around every AI request
+let team = null; // the connection to a shared workspace
 let remote = null; // the phone server
 const handlers = new Map(); // every IPC handler, so the phone can call the same ones
 const notes = []; // recent finished runs and requests for the phone's notifications
@@ -247,7 +254,7 @@ function noteEvent(e) {
     text = `Approve ${e.toolName}${e.summary ? `: ${String(e.summary).slice(0, 120)}` : ''}?`;
   } else if (e.type === 'ask_request') {
     kind = 'question';
-    text = String(e.question || 'The agent has a question.');
+    text = String((e.questions && e.questions[0] && e.questions[0].question) || 'The agent has a question.');
   } else return;
   const n = { kind, sessionId: e.sessionId, title: sessionTitle(e.sessionId), text: text.slice(0, 220), at: Date.now(), requestId: e.requestId || null };
   notes.push(n);
@@ -386,7 +393,9 @@ function startRun(s, blocks, opts = {}) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(persist, 1500);
   };
+  let shared = null; // set if this run is shown in the shared workspace
   const emit = (e) => {
+    if (shared) shared.event(e);
     if (e.type === 'call_usage') {
       const r = trackCost(e.model, e.usage, s.id, s);
       telemetry.agentEvent({ ...e, cost: r.cost }, { sessionId: s.id, model: s.model });
@@ -409,7 +418,7 @@ function startRun(s, blocks, opts = {}) {
       pending.set(requestId, { resolve, sessionId: s.id, kind, event, background: isBackgroundAgent(s.id, req.agentId) });
       send('agent:event', { sessionId: s.id, ...event });
       if (win && !win.isFocused() && Notification.isSupported()) {
-        new Notification({ title: 'K3 Labs needs you', body: kind === 'approval' ? `Approve ${req.toolName}?` : req.question }).show();
+        new Notification({ title: 'K3 Labs needs you', body: kind === 'approval' ? `Approve ${req.toolName}?` : req.questions[0].question }).show();
       }
     });
   const agent = new Agent({
@@ -438,6 +447,8 @@ function startRun(s, blocks, opts = {}) {
   persist();
   send('agent:event', { sessionId: s.id, type: 'run_start', effort: s.effort, model: s.model, provider: s.provider, turnId });
   const started = Date.now();
+  // opts.typed is only what the user wrote: attachments and expanded skills are never shared.
+  shared = team.track({ id: turnId, title: s.title, prompt: opts.typed, model: s.model, host: cfg.name });
   (async () => {
     let outcome;
     try {
@@ -464,15 +475,17 @@ function startRun(s, blocks, opts = {}) {
       }
     }
     send('agent:event', { sessionId: s.id, type: 'run_end', ...outcome, elapsed: Date.now() - started, usage: s.usage, contextTokens: s.contextTokens });
+    if (shared) shared.end(outcome, s.title);
     telemetry.agentEvent({ type: 'run_end', stopReason: outcome.stopReason, elapsed: Date.now() - started }, { sessionId: s.id, model: s.model });
     if (win && !win.isFocused() && Notification.isSupported() && outcome.stopReason !== 'aborted') {
       new Notification({ title: outcome.stopReason === 'error' ? 'K3 Labs hit an error' : 'K3 Labs finished', body: s.title }).show();
     }
     // messages typed while the agent was finishing start a new run, with any task notices
     if ((agent.pendingInjections.length || agent.hasTaskNotices()) && outcome.stopReason !== 'aborted') {
+      const typed = agent.pendingInjections.map((q) => q.text).join('\n\n');
       const queued = [...agent.takeInjections(), ...agent.takeTaskNotices()];
       try {
-        startRun(s, queued);
+        startRun(s, queued, { typed });
       } catch (e) {
         send('agent:event', { sessionId: s.id, type: 'notice', level: 'error', text: e.message });
       }
@@ -481,10 +494,76 @@ function startRun(s, blocks, opts = {}) {
   return run;
 }
 
+// --------------------------------------------------------------- model filter
+// The fallback and the canary mode come from Settings, or from the same variables the workspace
+// server uses (FALLBACK_BASE_URL and so on; in development also from .env).
+function guardEnv() {
+  let file = {};
+  const f = path.join(__dirname, '..', '.env');
+  if (!app.isPackaged && !SELFTEST && fs.existsSync(f)) file = require('util').parseEnv(fs.readFileSync(f, 'utf8'));
+  const get = (k) => process.env[k] || file[k] || '';
+  return { baseURL: get('FALLBACK_BASE_URL'), apiKey: get('FALLBACK_API_KEY'), model: get('FALLBACK_MODEL'), api: get('FALLBACK_API') };
+}
+
+function setupGuard() {
+  const env = guardEnv();
+  const conf = () => store.getSettings().guard || {};
+  guard = new ModelGuard({
+    file: path.join(app.getPath('userData'), 'model-filter.json'),
+    canary: () => (overLimit() ? 'off' : conf().canary),
+    getFallback: () => {
+      const g = conf();
+      return g.fallbackBaseURL ? { baseURL: g.fallbackBaseURL, apiKey: store.getKey('_fallback'), model: g.fallbackModel, api: g.fallbackApi } : env;
+    },
+    log: (line) => console.log(line),
+  }).install();
+  guard.fromEnv = !!env.baseURL;
+  guard.on('change', () => send('guard:changed', guard.status()));
+  guard.on('usage', (e) => trackCost(e.model, e.usage));
+}
+
+function registerGuard(h) {
+  const settings = () => {
+    const g = store.getSettings().guard;
+    return { ...g, hasKey: !!store.getKey('_fallback'), fromEnv: guard.fromEnv && !g.fallbackBaseURL };
+  };
+  h('guard:status', () => guard.status());
+  h('guard:check', () => guard.checkNow());
+  h('guard:settings', settings);
+  h('guard:save', ({ canary, fallbackBaseURL, fallbackModel, fallbackApi, fallbackKey } = {}) => {
+    const url = String(fallbackBaseURL || '').trim().replace(/\/+$/, '');
+    if (url && !/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url)) throw new Error('The fallback address must start with https://');
+    // A saved key belongs to the address it was saved for.
+    if (url !== store.getSettings().guard.fallbackBaseURL && !fallbackKey) store.setKey('_fallback', '');
+    if (fallbackKey) store.setKey('_fallback', String(fallbackKey).trim());
+    store.setSettings({ guard: { canary: ['auto', 'always', 'off'].includes(canary) ? canary : 'auto', fallbackBaseURL: url, fallbackModel: String(fallbackModel || '').trim(), fallbackApi: ['openai', 'anthropic'].includes(fallbackApi) ? fallbackApi : '' } });
+    send('guard:changed', guard.status());
+    return settings();
+  });
+}
+
+// --------------------------------------------------------------- shared workspace
+function registerTeam(h) {
+  h('team:status', () => team.status());
+  h('team:enter', (kind, address, body) => team.enter(kind, address, body));
+  h('team:call', (method, p, body) => team.call(method, p, body));
+  h('team:share', (on) => {
+    store.setSettings({ team: { ...store.getSettings().team, shareRuns: on === true } });
+    return team.status();
+  });
+  h('team:download', async (p) => {
+    const r = await team.call('GET', `/api/files/download?path=${encodeURIComponent(p)}`);
+    if (!r.ok) return r;
+    const to = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), path.basename(p)) });
+    if (!to.canceled) fs.writeFileSync(to.filePath, r.file);
+    return { ok: true, status: 200, data: { saved: !to.canceled } };
+  });
+}
+
 // --------------------------------------------------------------- phone
 // Channels the phone may call: everything the desktop window can, except things that only make
 // sense on the PC itself (native file dialogs, restarting for an update, managing phones).
-const REMOTE_BLOCKED = new Set(['dialog:openFolder', 'dialog:openFiles', 'browser:layout', 'update:install', 'shell:openPath', 'shell:showItem', 'shell:openExternal', 'remote:info', 'remote:setEnabled', 'remote:pair', 'remote:revoke']);
+const REMOTE_BLOCKED = new Set(['team:download', 'dialog:openFolder', 'dialog:openFiles', 'browser:layout', 'update:install', 'shell:openPath', 'shell:showItem', 'shell:openExternal', 'remote:info', 'remote:setEnabled', 'remote:pair', 'remote:revoke']);
 const remoteOnly = new Map();
 let remoteViewer = 0;
 
@@ -662,6 +741,8 @@ function registerIpc() {
   };
 
   updater.register(h);
+  registerGuard(h);
+  registerTeam(h);
   h('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -675,7 +756,14 @@ function registerIpc() {
   }));
 
   h('settings:get', () => store.getSettings());
-  h('settings:set', (patch) => store.setSettings(patch));
+  h('settings:set', (patch) => {
+    const next = store.setSettings(patch);
+    if (patch && patch.theme) {
+      paintWindow();
+      send('theme:changed', next.theme); // other windows and phones follow
+    }
+    return next;
+  });
 
   h('keys:status', () => store.keyStatus());
   h('keys:set', (provider, key) => {
@@ -943,7 +1031,7 @@ function registerIpc() {
     if (!blocks.length) throw new Error('Nothing to send.');
     store.saveSession(s);
     if (existing) echo(s.id, false);
-    startRun(s, blocks);
+    startRun(s, blocks, { typed: String(req.text || '').trim() });
     if (!existing) send('sessions:changed', { id: s.id, title: s.title });
     if (fresh && !/^\/\w/.test(req.text.trim())) summarizeTitle(s, req.text);
     return { sessionId: s.id };
@@ -1218,11 +1306,19 @@ function registerIpc() {
 
   h('voice:transcribe', async (arrayBuffer, mimeType) => {
     const v = store.getSettings().voice;
+    if (v.sttProvider === 'funasr') return funasr.transcribe(Buffer.from(arrayBuffer));
     const cfg = providerCfg(v.sttProvider || 'openai');
     const model = v.sttModel || (PRESETS[cfg.id].transcription && PRESETS[cfg.id].transcription.model) || 'whisper-1';
     if (!cfg.apiKey && !cfg.noKey && !cfg.custom) throw new Error(`Voice input uses ${cfg.name} for transcription - add a ${cfg.name} API key in Settings → Providers, or pick another transcription provider in Settings → Voice.`);
     return voice.transcribe({ baseURL: cfg.baseURL, apiKey: cfg.apiKey, model, audio: Buffer.from(arrayBuffer), mimeType, language: v.language || undefined });
   });
+  h('voice:engine', () => funasr.status());
+  h('voice:install', () => {
+    funasr.install().catch(() => {}); // progress and errors arrive as voice:engine events
+    return funasr.status();
+  });
+  h('voice:cancel', () => funasr.cancel());
+  h('voice:uninstall', () => funasr.remove());
   h('voice:speak', async (text) => {
     const v = store.getSettings().voice;
     const cfg = providerCfg(v.ttsProvider || 'openai');
@@ -1407,6 +1503,18 @@ function pick(obj, keys) {
 }
 
 // --------------------------------------------------------------- window
+// The parts of the window Electron draws itself, in the theme's colours.
+function themeColors() {
+  const c = (THEMES[store.getSettings().theme] || THEMES.slate).colors;
+  return { color: c[0], symbolColor: c[4] };
+}
+function paintWindow() {
+  if (!win) return;
+  const c = themeColors();
+  win.setBackgroundColor(c.color);
+  if (process.platform === 'win32') win.setTitleBarOverlay({ ...c, height: 44 });
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1360,
@@ -1414,11 +1522,11 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     ...(SELFTEST && !process.env.K3_SELFTEST_SHOW ? { x: -4000, y: -4000, skipTaskbar: true } : {}),
-    backgroundColor: '#0b0b0c',
+    backgroundColor: themeColors().color,
     title: 'K3 Labs',
     icon: path.join(RESOURCES, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: process.platform === 'darwin' ? true : { color: '#0b0b0c', symbolColor: '#a1a1aa', height: 44 },
+    titleBarOverlay: process.platform === 'darwin' ? true : { ...themeColors(), height: 44 },
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true, backgroundThrottling: !SELFTEST },
   });
@@ -1481,6 +1589,10 @@ app.whenReady().then(async () => {
   const media = new Set(['media', 'clipboard-read', 'clipboard-sanitized-write', 'notifications', 'fullscreen']);
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(media.has(permission)));
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => media.has(permission));
+  setupGuard();
+  funasr = new FunASR({ dir: process.env.K3_FUNASR_DIR || path.join(app.getPath('userData'), 'funasr') });
+  funasr.on('change', (s) => send('voice:engine', s));
+  team = new TeamClient({ store, emit: send, log: (line) => console.log(line) });
   registerIpc();
   setupRemote();
   buildMenu();
@@ -1488,6 +1600,12 @@ app.whenReady().then(async () => {
   browser = new BrowserController({ getWin: () => win, emit: send });
   updater.init({ app, emit: send, selftest: SELFTEST });
   syncMcp(store.getSettings().lastProject).catch(() => {});
+  team.connect();
+  // The first canary, in the background, so a swapped model shows before the first message.
+  if (!SELFTEST) {
+    const { provider, model } = store.getSettings();
+    guard.startup(providerCfg(provider), model);
+  }
   if (!SELFTEST || process.env.K3_SELFTEST_SCHEDULER) startScheduler();
   if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app, browser, checkSchedules });
 });
@@ -1522,7 +1640,7 @@ function runSchedule(sched, reason = 'scheduled') {
   store.saveSession(s);
   telemetry.sessionStart({ kind: 'scheduled' });
   const head = `[K3 Labs] This is a scheduled task ("${sched.name || 'Scheduled task'}", ${scheduler.describe(sched.cron).toLowerCase()}), started ${reason === 'manual' ? 'by hand from Settings' : 'by its schedule'}. No one may be watching: do the work, then finish with a short report of what you did and found.`;
-  startRun(s, [{ type: 'text', text: `${head}\n\n${sched.prompt}` }]);
+  startRun(s, [{ type: 'text', text: `${head}\n\n${sched.prompt}` }], { typed: sched.prompt });
   scheduleRuns.set(sched.id, s.id);
   send('sessions:changed', { id: s.id, title: s.title });
   if (Notification.isSupported()) new Notification({ title: 'K3 Labs started a scheduled task', body: sched.name || sched.prompt.slice(0, 80) }).show();
@@ -1566,6 +1684,9 @@ function startScheduler() {
 app.on('window-all-closed', () => {
   clearInterval(scheduleTimer);
   if (telemetry) telemetry.flush().catch(() => {});
+  if (funasr) funasr.cancel();
+  if (guard) guard.flush();
+  if (team) team.disconnect();
   if (remote) remote.stop().catch(() => {});
   // Save running sessions as they are, marked interrupted, before stopping them.
   quitting = true;

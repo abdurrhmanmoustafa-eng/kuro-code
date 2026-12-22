@@ -12,6 +12,7 @@ with the limits noted. **todo** = not started.
 | Command | What it covers |
 |---|---|
 | `node scripts/test-agent.js` | Agent engine against a mock model (OpenAI and Anthropic wire formats) |
+| `node scripts/test-team.js` | Model filter and shared workspace |
 | `node scripts/test-remote.js` | Phone link: pairing, events, long polling |
 | `node scripts/selftest-ui.js` | Drives the real Electron app end to end (`dist/` must be built first) |
 | `npx vite build` | UI build |
@@ -28,6 +29,12 @@ with the limits noted. **todo** = not started.
 | 4 | Subagent settings, background tasks, messages, file locks, agent editor; session approvals kept between messages | agent 73/73, remote 12/12, UI self-test 79/79, vite build ok |
 | 5 | Shell folder that carries over, MultiEdit, NotebookEdit, LSP client and tool, errors after edits, git Changes panel, worktree sessions, worktree subagents | agent 78/78, remote 12/12, UI self-test 86/86, vite build ok |
 | 6 | Session fork, headless `k3` command, SDK, CI example, scheduled tasks, OpenTelemetry export, model health check | agent 85/85, remote 12/12, UI self-test 98/98, vite build ok |
+| 7 | Model filter, shared workspace, themes, FunASR voice typing, question pop-ups, task card, Update button | agent 88/88, workspace 25/25, remote 12/12, UI self-test 126/126, vite build ok |
+
+Batch 7 (version 1.5.0) added, outside the priorities below: the model filter (`electron/agent/guard/`), the
+shared workspace server and its pages (`server/`, `src/team/`, `electron/team.js`), themes
+(`electron/themes.json`), voice typing with FunASR (`electron/agent/funasr.js`), question pop-ups and the
+task card (`src/components/Questions.jsx`, `Tasks.jsx`), and the Update button at the top.
 
 ## Priority 1: core agent
 
@@ -147,10 +154,9 @@ Panels are added with each batch. Batch 1: plan review card, per-tool stop butto
 
 ## If work stops here
 
-Everything marked done is saved in the working tree, not yet committed to git. All six batches are
-finished; run the four test commands first, they should match the last row of the batch log.
+Everything marked done is committed. Run the test commands first; they should match the last row of the
+batch log.
 
 Not built (each is marked in its table): an interactive terminal panel for the user (a real one needs a
 native PTY module), OS-level sandboxing of commands, network rules for the agent's own commands, peer-to-peer
 agent teams, SSH remote sessions, keeping background shells alive across a restart, and SessionEnd hooks on quit.
-Releasing these changes (version 1.4.0) needs the owner's go-ahead.

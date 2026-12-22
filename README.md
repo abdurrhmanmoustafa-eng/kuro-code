@@ -8,7 +8,7 @@ Download **K3-Labs-Setup-x.y.z.exe** from the [latest release](https://github.co
 
 ## Updates
 
-K3 Labs updates itself. A few seconds after it starts, and every 4 hours after that, it checks this repo's releases. When there's a new version it downloads it in the background and shows **Restart** in the sidebar; if you don't restart, the update installs the next time you quit. **Settings → About** has a **Check for updates** button.
+K3 Labs updates itself. A few seconds after it starts, and every 4 hours after that, it checks this repo's releases. When there's a new version it downloads it in the background and shows an **Update** button at the top; if you don't restart, the update installs the next time you quit. **Settings → About** has a **Check for updates** button.
 
 ## First run
 
@@ -37,7 +37,12 @@ K3 Labs updates itself. A few seconds after it starts, and every 4 hours after t
 - **Effort levels**: Light, Medium, High and Max. On Claude this maps to adaptive thinking and `effort`, and on OpenAI-style models to `reasoning_effort`.
 - **Ultracode**: an autonomous mode for heavy tasks. It plans with a todo list and keeps working until every todo is done and it calls `TaskComplete`. It retries temporary provider errors up to 100 times (10 at other effort levels), compacts context automatically and keeps the PC awake. The time limit is set in Settings and defaults to 8 hours.
 - **Subagents**: the `Task` tool runs helper agents in parallel, each with its own context. Built-in types are general-purpose, explore and plan. Make your own in Settings → Subagents (or as Markdown files in `~/.k3labs/agents`, `.k3labs/agents` or the Claude Code folders), each with its own tools, model, effort, permissions and turn limit. A subagent never gets more permissions than the session. The agent can run subagents in the background and keep working: it is told when one finishes (even after its turn ended), can read their progress, send them messages or stop them, and you can stop them from the Workspace panel. Two agents never edit the same file at the same moment.
-- **Voice**: the mic button dictates. **Voice** in the top bar starts a hands-free loop: it listens, sends the message when you pause, then reads the answer aloud. Speech-to-text uses any OpenAI-compatible `/audio/transcriptions` endpoint. Replies are read with Windows voices or a cloud TTS voice.
+- **Voice typing**: the mic button turns speech into text with [FunASR](https://github.com/modelscope/FunASR), which runs on your PC. It is free, needs no key, and your recordings stay on the computer. The first time you click the mic, K3 Labs offers to install it (261 MB, once). It understands English, Chinese, Japanese, Korean and Cantonese. Settings → Voice can use an online service instead. **Ctrl+Shift+V** starts a hands-free loop: it listens, sends the message when you pause, then reads the answer aloud.
+- **Questions**: when a choice is yours to make, the agent asks. The question pops up above the message box with its options explained; pick with the mouse or the number keys, or type your own answer.
+- **Task card**: on longer jobs, the agent's plan pops up in the conversation and ticks off as it goes.
+- **Themes** (Settings → Appearance): Midnight Slate (the default), Smoky Lavender, Warm Mocha, Forest & Olive, Burgundy Rose, and Graphite, the original look.
+- **Model filter**: the shield at the top shows whether your provider is really answering with the model you picked. Every reply is checked for speed, length and the model name it reports, and a short question with a known answer is asked in the background now and then. If that question fails twice in a row, requests can switch to a fallback provider on their own (Settings → Model filter). [How it works](server/README.md#model-filter).
+- **Shared workspace**: work with one other person on a different network. You see each other's runs live, share workflows and files, start runs on each other's behalf, and keep a history of who did what. One of you hosts a small server: [setup guide](server/README.md).
 - **Attachments**: files, images, PDFs and folders. Add them with the paperclip, by pasting or by dragging them onto the window.
 - **Skills, slash commands, plugins and MCP servers**: these use the same formats as Claude Code. K3 Labs also reads `~/.claude` and your project's `.claude` folder, so an existing setup works as is. MCP servers' resources can be listed and read by the agent, and their prompts show up as slash commands (`/mcp__server__prompt`).
 - **Permission modes**:
@@ -112,6 +117,8 @@ npm test           # engine tests against a mock model server
 npm run test:ui    # drives the real window, saves screenshots to selftest-output/
 npm run dist       # build the Windows installer into release/
 node scripts/test-remote.js          # phone connection tests
+npm run server     # host the shared workspace (see server/README.md)
+npm run test:team  # model filter and shared workspace tests
 node scripts/phone-test.js --pairing-out pairing.json   # test copy for the iPhone self-check build
 ```
 
@@ -119,7 +126,7 @@ The installer build fails if the project folder's path is very long. NSIS can't 
 
 ## Credits
 
-Interface icons are [Kubai Icons](https://github.com/kubai087/kubai-icons) (MIT). Type is Geist and Geist Mono (SIL Open Font License).
+Interface icons are [Kubai Icons](https://github.com/kubai087/kubai-icons) (MIT). Type is Geist and Geist Mono (SIL Open Font License). Voice typing uses [FunASR](https://github.com/modelscope/FunASR) (MIT) with the SenseVoiceSmall and FSMN-VAD models, downloaded from their publishers when you install it.
 
 ## Publish a new version
 

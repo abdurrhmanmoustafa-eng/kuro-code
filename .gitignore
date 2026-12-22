@@ -4,6 +4,7 @@ release/
 selftest-output/
 *.log
 .env
+data/
 ios/.build/
 ios/xtool/
 ios/.bsp/

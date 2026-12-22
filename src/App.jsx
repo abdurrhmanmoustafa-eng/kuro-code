@@ -8,6 +8,10 @@ import Settings from './components/Settings.jsx';
 import { Sidebar, TopBar, Welcome, Toast, ConfirmDialog } from './components/Shell.jsx';
 import Panel, { BrowserSlot, BrowserBar, BrowserStatus, BrowserHead } from './components/Panel.jsx';
 import { useVoice } from './hooks/useVoice.js';
+import TeamWindow from './team/TeamWindow.jsx';
+import QuestionPopup from './components/Questions.jsx';
+import VoiceSetup from './components/VoiceSetup.jsx';
+import { applyTheme } from './theme.js';
 
 const HELP = `### K3 Labs quick guide
 - **Ask for anything**: K3 Labs reads and edits files, runs commands, searches the web and spins up **subagents** to work in parallel.
@@ -18,7 +22,8 @@ const HELP = `### K3 Labs quick guide
 - **Sessions**: double-click a session (or the title at the top) to rename it. Hover a message you sent and click **Rewind** to undo the agent's file changes from there on.
 - **Memory and costs**: the panel shows project notes the agent keeps (say \"remember …\") and what you've spent; set a daily limit and a backup model in Settings.
 - **Attach** files, images, PDFs or folders with the paperclip, by pasting, or by dropping them on the window.
-- **Voice**: the mic dictates; **Voice** in the top bar starts a hands-free conversation.
+- **Voice**: click the mic and talk; FunASR turns it into text on your PC. **Ctrl+Shift+V** starts a hands-free conversation.
+- **Questions**: when a choice is yours, the agent asks above the message box. Click an answer, press its number, or type your own.
 - **While it works**: type to steer it. A queued message has **Send now** and **Delete**. \`/btw <question>\` asks a quick side question and the agent keeps working.
 - **Commands**: \`/clear\` new session · \`/fork\` copy this session to try another direction · \`/compact [focus]\` free up context, keeping what you name · \`/init\` write a K3.md for this project · plus your own commands and skills.
 - **Extensions**: skills, plugins and MCP servers live in Settings. Claude Code skills, commands, agents and plugins work too.`;
@@ -88,6 +93,23 @@ export default function App() {
   const [browser, setBrowser] = useState({ open: false });
   const [browserExpanded, setBrowserExpanded] = useState(false);
   const [confirm, setConfirm] = useState(null);
+  const [speech, setSpeech] = useState(null); // FunASR: installed, installing or not
+  const [speechOpen, setSpeechOpen] = useState(false);
+  useEffect(() => {
+    api.invoke('voice:engine').then(setSpeech).catch(() => {});
+    return api.on('voice:engine', setSpeech);
+  }, []);
+  const theme = settings && settings.theme;
+  useEffect(() => {
+    if (theme) applyTheme(theme);
+  }, [theme]);
+  useEffect(() => api.on('theme:changed', (id) => setSettings((s) => s && { ...s, theme: id })), []);
+  const [teamOpen, setTeamOpen] = useState(false);
+  const [filter, setFilter] = useState(null); // the model filter's status
+  useEffect(() => {
+    api.invoke('guard:status').then(setFilter).catch(() => {});
+    return api.on('guard:changed', setFilter);
+  }, []);
   useEffect(() => {
     api.invoke('browser:state').then(setBrowser).catch(() => {});
     return api.on('browser:state', setBrowser);
@@ -482,6 +504,9 @@ export default function App() {
       }
       return bump();
     }
+    // A message typed while the agent waits on a question is the answer to it.
+    const open = v.running && !atts.length && text && v.items.find((i) => i.kind === 'ask' && !i.resolved);
+    if (open) return respond(open.requestId, { message: text });
     const sendText = /^\/init\s*$/.test(text) ? INIT_PROMPT : rawText;
     const running = v.running;
     const queueId = running ? lid() : undefined;
@@ -625,7 +650,15 @@ export default function App() {
     onError: (m) => toast(m, true),
   });
 
+  // True once voice typing can start; otherwise offers to install FunASR first.
+  const speechReady = () => {
+    if (!settings.voice || settings.voice.sttProvider !== 'funasr' || (speech && speech.installed)) return true;
+    setSpeechOpen(true);
+    return false;
+  };
+
   const toggleVoice = () => {
+    if (!voiceMode && !speechReady()) return;
     if (voiceMode) {
       setVoiceMode(false);
       voice.stopListening(false);
@@ -638,6 +671,8 @@ export default function App() {
   };
 
   const dictate = () => {
+    if (voice.state === 'idle' && !speechReady()) return;
+    setSpeechOpen(false);
     if (voice.state === 'listening') voice.stopListening(true);
     else if (voice.state === 'idle') voice.startListening({ autoStop: false });
   };
@@ -651,6 +686,8 @@ export default function App() {
       if (voiceModeRef.current) voice.startListening();
     })();
   }, [runEnded]);
+
+  const closeTeam = useCallback(() => setTeamOpen(false), []);
 
   // ---------------------------------------------------------------- shortcuts
   useEffect(() => {
@@ -686,7 +723,8 @@ export default function App() {
   const needsKey = !!cur && !cur.hasKey && !cur.noKey && !cur.custom;
   const activeMeta = sessions.find((s) => s.id === activeId);
   const title = activeMeta ? activeMeta.title : 'New session';
-  const browserHidden = !!settingsTab || !!confirm;
+  const question = view.running ? view.items.find((i) => i.kind === 'ask' && !i.resolved) : null;
+  const browserHidden = !!settingsTab || !!confirm || teamOpen;
   const closeBrowser = () => {
     setBrowserExpanded(false);
     api.invoke('browser:close');
@@ -713,6 +751,10 @@ export default function App() {
         onFork={(s) => forkSession(s.id)}
         onSettings={() => setSettingsTab('providers')}
         onPlugins={() => setSettingsTab('plugins')}
+        onTeam={() => {
+          if (mobile) setCollapsed(true);
+          setTeamOpen(true);
+        }}
         onCollapse={() => setCollapsed(true)}
         collapsed={collapsed}
         update={api.remote ? null : update}
@@ -735,7 +777,7 @@ export default function App() {
           addFiles([...e.dataTransfer.files]);
         }}
       >
-        <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} voiceMode={voiceMode} onToggleVoice={toggleVoice} onSettings={() => setSettingsTab('providers')} />
+        <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} onSettings={() => setSettingsTab('providers')} filter={filter} update={api.remote ? null : update} onInstallUpdate={() => api.invoke('update:install')} onFilterSettings={() => setSettingsTab('filter')} />
         <div className="chat-wrap">
           <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind} onCancelTool={cancelTool} onResume={resumeRun}>
             {view.items.length === 0 && (
@@ -784,6 +826,12 @@ export default function App() {
           voice={voice}
           voiceMode={voiceMode}
           onDictate={dictate}
+          dock={
+            <>
+              {speechOpen && <VoiceSetup engine={speech} onInstall={() => api.invoke('voice:install').then(setSpeech)} onCancel={() => api.invoke('voice:cancel')} onClose={() => setSpeechOpen(false)} />}
+              {question && <QuestionPopup key={question.requestId} item={question} onRespond={respond} mobile={mobile} />}
+            </>
+          }
           contextWindow={ctxWindow}
         />
         {dragging && <div className="drop-overlay">Drop to attach</div>}
@@ -833,6 +881,7 @@ export default function App() {
           }}
         />
       )}
+      {teamOpen && <TeamWindow onClose={closeTeam} />}
       {settingsTab && (
         <Settings
           tab={settingsTab}

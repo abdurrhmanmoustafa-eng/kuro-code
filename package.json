@@ -1,16 +1,21 @@
 {
   "name": "k3-labs",
   "productName": "K3 Labs",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "K3 Labs - an AI coding agent for your desktop. Bring your own API key, use any model.",
   "main": "electron/main.js",
   "author": "K3 Labs",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "vite build && electron .",
     "build:ui": "vite build",
     "start": "electron .",
+    "server": "vite build && node server/index.js",
     "test": "node scripts/test-agent.js",
+    "test:team": "node scripts/test-team.js",
     "test:ui": "vite build && node scripts/selftest-ui.js",
     "icon": "electron scripts/make-icon.js",
     "dist": "vite build && electron-builder --win nsis --publish never"
@@ -26,6 +31,7 @@
     "openai": "^7.74.1",
     "qrcode": "^1.5.4",
     "turndown": "^7.2.5",
+    "ws": "^8.23.4",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

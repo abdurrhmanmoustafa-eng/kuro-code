@@ -56,9 +56,9 @@ export function useVoice({ onTranscript, onError }) {
           }
           setState('transcribing');
           try {
-            const blob = new Blob(chunks, { type: mime });
-            const buf = await blob.arrayBuffer();
-            const text = await api.invoke('voice:transcribe', buf, mime);
+            const recorded = await new Blob(chunks, { type: mime }).arrayBuffer();
+            const wav = await toWav(recorded).catch(() => null);
+            const text = await api.invoke('voice:transcribe', wav || recorded, wav ? 'audio/wav' : mime);
             setState('idle');
             cbs.current.onTranscript && cbs.current.onTranscript(text || '', { silent: !text });
           } catch (e) {
@@ -144,6 +144,33 @@ export function useVoice({ onTranscript, onError }) {
   useEffect(() => () => cleanup(), [cleanup]);
 
   return { state, level, startListening, stopListening, speak, cancelSpeech };
+}
+
+// The recording as a 16 kHz mono WAV, which every speech-to-text engine reads (FunASR cannot open webm).
+async function toWav(buf) {
+  const RATE = 16000;
+  const ctx = new OfflineAudioContext(1, 1, RATE);
+  const audio = await ctx.decodeAudioData(buf.slice(0)); // also resamples
+  const out = new DataView(new ArrayBuffer(44 + audio.length * 2));
+  const text = (at, s) => [...s].forEach((c, i) => out.setUint8(at + i, c.charCodeAt(0)));
+  text(0, 'RIFF');
+  out.setUint32(4, 36 + audio.length * 2, true);
+  text(8, 'WAVEfmt ');
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true);
+  out.setUint16(22, 1, true);
+  out.setUint32(24, RATE, true);
+  out.setUint32(28, RATE * 2, true);
+  out.setUint16(32, 2, true);
+  out.setUint16(34, 16, true);
+  text(36, 'data');
+  out.setUint32(40, audio.length * 2, true);
+  const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+  for (let i = 0; i < audio.length; i++) {
+    const v = channels.reduce((sum, c) => sum + c[i], 0) / channels.length;
+    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true);
+  }
+  return out.buffer;
 }
 
 // Strip Markdown and code so the reply reads naturally aloud.

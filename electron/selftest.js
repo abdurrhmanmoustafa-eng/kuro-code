@@ -86,6 +86,7 @@ async function run({ win, store, app, browser, checkSchedules }) {
     await click('.btn-new');
     await waitFor(`!!document.querySelector('.welcome')`, 5000, 'a fresh session');
   };
+  const voiceKey = () => js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, shiftKey: true })); true`);
   const step = async (name, fn) => {
     try {
       await fn();
@@ -574,7 +575,8 @@ await step('plan mode', async () => {
     if (process.env.K3_FAKE_AUDIO) {
       await step('voice mode', async () => {
         await newSession();
-        await click('.voice-toggle');
+        check('the Voice button is gone from the top bar', !/voice/i.test(await js(`document.querySelector('.topbar').innerText + document.querySelector('.topbar').innerHTML`)));
+        await voiceKey();
         await waitFor(`document.querySelector('.voice-dock') && /Listening/.test(document.querySelector('.voice-dock').innerText)`, 8000, 'voice mode to listen');
         await shot('17-voice-listening');
         await waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return !!v && v.items.some((i) => i.kind === 'user' && /transcribed hello/.test(i.text)); })()`, 25000, 'the spoken message to be sent');
@@ -582,9 +584,122 @@ await step('plan mode', async () => {
         const s = await state();
         check('voice mode: mic → transcription → agent reply', s.items.some((i) => i.kind === 'user' && /transcribed hello/.test(i.text)) && /mock model/.test(s.lastText), s.lastText);
         await shot('18-voice-reply');
-        await click('.voice-toggle');
+        await voiceKey();
       });
     }
+
+    await step('voice typing with FunASR', async () => {
+      await newSession();
+      store.setSettings({ voice: { sttProvider: 'funasr' }, lastProject: project }); // an earlier step left a deleted folder open
+      win.webContents.reload();
+      await sleep(400);
+      await waitFor(`!!document.querySelector('.mic-btn') && !!window.__k3`, 20000, 'the app UI');
+      await click('.mic-btn');
+      await waitFor(`!!document.querySelector('.dock-card')`, 4000, 'the FunASR setup');
+      const card = await js(`document.querySelector('.dock-card').innerText`);
+      check('the first use of the microphone offers to install FunASR and says what it costs', /Install FunASR \(261 MB\)/.test(card) && /runs on your PC/.test(card), card);
+      await shot('19-funasr-setup');
+      await click('.dock-card .icon-btn');
+      // K3_SELFTEST_FUNASR: a finished FunASR install to test with, so the test does not download it.
+      const ready = process.env.K3_SELFTEST_FUNASR;
+      if (ready) {
+        fs.cpSync(ready, process.env.K3_FUNASR_DIR, { recursive: true });
+        win.webContents.reload();
+        await sleep(400);
+        await waitFor(`!!document.querySelector('.mic-btn') && !!window.__k3`, 20000, 'the app UI');
+        await sleep(500);
+        await click('.mic-btn');
+        await waitFor(`!!document.querySelector('.mic-btn.rec')`, 8000, 'the microphone');
+        await sleep(9000);
+        await click('.mic-btn');
+        await waitFor(`/run the tests/i.test(document.querySelector('.composer textarea').value)`, 30000, 'the typed text');
+        check('speech from the microphone is typed by FunASR on this PC', true, await js(`document.querySelector('.composer textarea').value`));
+        await shot('19b-funasr-typed');
+        await type('');
+      }
+      store.setSettings({ voice: { sttProvider: 'custom' } });
+      win.webContents.reload();
+      await sleep(400);
+      await waitFor(`!!document.querySelector('.mic-btn') && !!window.__k3`, 20000, 'the app UI');
+    });
+
+    await step('questions from the agent', async () => {
+      await newSession();
+      await send('#scenario:ask one');
+      await waitFor(`!!document.querySelector('.q-pop')`, 15000, 'the question');
+      await sleep(300);
+      const pop = await js(`document.querySelector('.q-pop').innerText`);
+      check('the agent\'s question pops up with its options explained', /Which database/.test(pop) && /SQLite \(Recommended\)/.test(pop) && /One file, nothing to install/.test(pop) && /Sign-in/.test(pop), pop);
+      check('the first option has the keyboard', await js(`document.activeElement === document.querySelector('.q-opt')`));
+      await shot('19c-question');
+      await js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true })); true`);
+      await waitFor(`/Which ways to sign in/.test(document.querySelector('.q-text').innerText)`, 3000, 'the second question');
+      await click('.q-opt', 'Email and password');
+      await click('.q-opt', 'GitHub');
+      await sleep(150);
+      await shot('19d-question-multi');
+      await click('.q-foot .btn', 'Send answer');
+      await waitIdle();
+      let s = await state();
+      check('the answers reach the agent', /Postgres/.test(s.lastText) && /Email and password, GitHub/.test(s.lastText) && !(await js(`!!document.querySelector('.q-pop')`)), s.lastText);
+      await expandWork();
+      check('what was answered stays in the conversation', /Email and password, GitHub/.test(await js(`(document.querySelector('.q-done:last-child') || {}).innerText || ''`)));
+      await newSession();
+      await send('#scenario:ask two');
+      await waitFor(`!!document.querySelector('.q-pop')`, 15000, 'the question');
+      await send('Use a text file for now');
+      await waitIdle();
+      s = await state();
+      check('a message typed while a question is open answers it', /the user wrote:\s+Use a text file for now/.test(s.lastText), s.lastText);
+    });
+
+    await step('the task card', async () => {
+      await newSession();
+      await send('#scenario:tasks go');
+      await waitFor(`document.querySelectorAll('.task-card li.completed').length === 2`, 20000, 'the task card');
+      const card = await js(`document.querySelector('.task-card').innerText`);
+      check('tasks pop up in the conversation with what the agent is about to do', /I'll add the login page/.test(card) && /2\/4/.test(card) && /Test with two accounts/.test(card), card);
+      check('the line above the message box says what is happening', /Saving sessions in SQLite/.test(await js(`document.querySelector('.run-bar').innerText`)), await js(`document.querySelector('.run-bar').innerText`));
+      await shot('19e-tasks');
+      await waitIdle(30000);
+      check('a finished list folds to one line', /All 4 tasks done/.test(await js(`document.querySelector('.task-card.folded').innerText`)));
+      await shot('19f-tasks-done');
+    });
+
+    await step('themes', async () => {
+      const bg = () => js(`getComputedStyle(document.body).backgroundColor`);
+      check('Midnight Slate is the default', (await bg()) === 'rgb(17, 21, 34)', await bg());
+      await click('.topbar .icon-btn[title^="Settings"]');
+      await click('.modal-nav button', 'Appearance');
+      await waitFor(`document.querySelectorAll('.theme').length === 6`, 4000, 'the themes');
+      await shot('19g-themes');
+      const want = { 'Smoky Lavender': 'rgb(23, 21, 28)', 'Warm Mocha': 'rgb(33, 27, 26)', 'Forest & Olive': 'rgb(23, 37, 31)', 'Burgundy Rose': 'rgb(29, 16, 21)', Graphite: 'rgb(11, 11, 12)' };
+      const seen = {};
+      for (const name of Object.keys(want)) {
+        await click('.theme', name);
+        await sleep(150);
+        seen[name] = await bg();
+        await click('.modal-close');
+        await shot(`19h-theme-${name.split(' ').pop().toLowerCase()}`);
+        await click('.topbar .icon-btn[title^="Settings"]');
+        await click('.modal-nav button', 'Appearance');
+      }
+      check('each theme repaints the whole app', JSON.stringify(seen) === JSON.stringify(want), JSON.stringify(seen));
+      win.webContents.reload();
+      await sleep(400);
+      await waitFor(`!!document.querySelector('.composer textarea') && !!window.__k3`, 20000, 'the app UI');
+      check('the chosen theme is kept', store.getSettings().theme === 'graphite' && (await bg()) === want.Graphite);
+      await js(`window.k3.invoke('settings:set', { theme: 'slate' })`);
+      await waitFor(`getComputedStyle(document.body).backgroundColor === 'rgb(17, 21, 34)'`, 3000, 'the default theme');
+    });
+
+    await step('the update button', async () => {
+      win.webContents.send('update:status', { state: 'ready', version: '9.9.9' });
+      await waitFor(`!!document.querySelector('.topbar .update-btn')`, 3000, 'the update button');
+      check('a downloaded update shows an Update button', /Version 9\.9\.9 is ready/.test(await js(`document.querySelector('.update-pill').innerText`)));
+      await shot('19i-update');
+      win.webContents.send('update:status', { state: 'latest' });
+    });
 
     await step('retry status', async () => {
       await newSession();
@@ -1091,6 +1206,112 @@ await step('plan mode', async () => {
       check('the result is remembered for the model', caps && caps.tools === 'yes', JSON.stringify(caps));
       await shot('28-model-check');
       await click('.modal-close');
+    });
+
+    const control = (body) => fetch(`${mock}/__control`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    // Fills a React input, text area or select.
+    const fill = (sel, val) =>
+      js(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); const p = i.tagName === 'SELECT' ? HTMLSelectElement : i.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(p.prototype, 'value').set.call(i, ${JSON.stringify(val)}); i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })()`);
+    const text = (sel) => js(`(document.querySelector(${JSON.stringify(sel)}) || {}).innerText || ''`);
+
+    await step('model filter', async () => {
+      const chip = () => text('.topbar .fchip');
+      check('the top bar shows the model filter with its status and time', /Healthy|Warning/.test(await chip()) && /\d\d:\d\d/.test(await chip()), await chip());
+      await click('.topbar .fchip');
+      await click('.fpop .btn', 'Filter settings');
+      await waitFor(`!!document.querySelector('#fs-canary')`, 5000, 'the filter settings');
+      await fill('#fs-canary', 'always');
+      await fill('#fs-url', mock.replace('127.0.0.1', 'localhost') + '/v1');
+      await fill('#fs-key', 'sk-selftest-fallback-1111');
+      await fill('#fs-model', 'backup-coder');
+      await click('.modal .btn.primary', 'Save fallback');
+      await waitFor(`/Saved. Leave empty/.test(document.querySelector('#fs-key').placeholder)`, 5000, 'the fallback to be saved');
+      const saved = fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8') + fs.readFileSync(path.join(app.getPath('userData'), 'secrets.json'), 'utf8');
+      check('the fallback key is stored encrypted and kept out of the settings', !saved.includes('sk-selftest-fallback') && !!store.getKey('_fallback') && !('_fallback' in store.keyStatus()));
+      await shot('29-filter-settings');
+      await click('.modal-close');
+      await control({ canary: 'fail' });
+      await newSession();
+      await send('hello filter');
+      await waitIdle();
+      await waitFor(`/Warning/.test(document.querySelector('.topbar .fchip').innerText)`, 10000, 'the first failed canary');
+      await click('.topbar .fchip');
+      await click('.fpop .btn', 'Check now');
+      await waitFor(`/Fallback/.test(document.querySelector('.topbar .fchip').innerText)`, 10000, 'the fallback');
+      await shot('30-filter-fallback');
+      await click('.topbar .fchip');
+      await send('hello again');
+      await waitIdle();
+      await click('.topbar .fchip');
+      const pop = await text('.fpop');
+      check('two failed canaries send messages to the fallback', /From the fallback \(localhost/.test(pop) && /failed twice in a row/.test(pop), pop.slice(0, 400));
+      await control({ canary: 'pass' });
+      await click('.fpop .btn', 'Check now');
+      await waitFor(`/Healthy/.test(document.querySelector('.topbar .fchip').innerText)`, 10000, 'the recovery');
+      check('a passing canary switches back', true);
+      const file = fs.readFileSync(path.join(app.getPath('userData'), 'model-filter.json'), 'utf8');
+      check('no key is written to the filter log', !file.includes('sk-selftest') && /-> fallback/.test(file));
+      await click('.topbar .fchip');
+      await js(`window.k3.invoke('guard:save', { canary: 'off' })`);
+    });
+
+    await step('shared workspace', async () => {
+      await click('.btn-team');
+      await waitFor(`!!document.querySelector('.tm-door')`, 5000, 'the sign-in form');
+      await fill('#door-a', process.env.K3_TEAM_INVITE);
+      await waitFor(`!!document.querySelector('#door-i') && /-/.test(document.querySelector('#door-i').value) && !/invite/.test(document.querySelector('#door-a').value)`, 3000, 'the invite link to fill the form');
+      await shot('31-workspace-join');
+      await fill('#door-n', 'Alex');
+      await fill('#door-p', 'selftest password two');
+      await click('.tm-door .btn.primary');
+      await waitFor(`!!document.querySelector('.tm-box')`, 10000, 'the workspace');
+      await waitFor(`document.querySelectorAll('.tm-present .on').length === 1`, 8000, 'the live connection');
+      const token = JSON.parse(store.getKey('_team')).token;
+      const onDisk = fs.readFileSync(path.join(app.getPath('userData'), 'secrets.json'), 'utf8') + fs.readFileSync(path.join(app.getPath('userData'), 'settings.json'), 'utf8');
+      check('joining with an invite link signs the app in, with the sign-in stored encrypted', token.length > 20 && !onDisk.includes(token));
+      // Run Sam's workflow on Sam's behalf with the shared key.
+      const opt = (label) => js(`[...document.querySelectorAll('.tm-box option')].find((o) => o.textContent.includes(${JSON.stringify(label)})).value`);
+      await fill('.tm-box label:nth-of-type(1) select', await opt('Plan and review'));
+      await fill('.tm-box label:nth-of-type(2) select', await opt('Sam'));
+      await fill('.tm-box textarea', 'a login page');
+      await sleep(100);
+      await shot('32-workspace-delegate');
+      check('it says who the run is requested by and executed as', /requested by you, executed as Sam/.test(await text('.tm-box-note')), await text('.tm-box-note'));
+      await click('.tm-box .btn.primary');
+      await waitFor(`!!document.querySelector('.tm-run.done')`, 30000, 'the delegated run');
+      check('starting a run shows no error message', !(await text('.toast.error')), await text('.toast.error'));
+      const card = await text('.tm-run.done');
+      check('a delegated run shows both people, its steps, files and filter status', /Requested by[\s\S]*You[\s\S]*Executed as[\s\S]*Sam/.test(card) && /Plan[\s\S]*Review/.test(card) && /docs\/plan\.md created/.test(card) && /Filter: (healthy|warning)/.test(card), card.slice(0, 400));
+      await shot('33-workspace-activity');
+      await click('.tm-run.done .tm-run-main');
+      await waitFor(`!!document.querySelector('.tm-detail .diff')`, 8000, 'the run details');
+      await shot('34-workspace-run');
+      await click('.tm-tabs button', 'History');
+      await waitFor(`/run\\.done/.test(document.querySelector('.tm-table').innerText)`, 5000, 'the history');
+      await shot('35-workspace-history');
+      // Sessions from this app are shared only once their owner says so.
+      await click('.tm-tabs button', 'Keys');
+      await waitFor(`/Show what I run in K3 Labs/.test(document.querySelector('.tm-col').innerText)`, 5000, 'the sharing switch');
+      check('sharing this app\'s sessions is off to begin with', !store.getSettings().team.shareRuns);
+      await shot('36-workspace-people');
+      await js(`document.querySelector('[aria-label="Show what I run in K3 Labs in the workspace"]').click(); true`);
+      await waitFor(`!!document.querySelector('[aria-label="Show what I run in K3 Labs in the workspace"].on')`, 3000, 'the switch');
+      await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+      await waitFor(`!document.querySelector('.tm-modal')`, 3000, 'the workspace to close');
+      await newSession();
+      await send('#scenario:files SHARED-FROM-APP');
+      await waitIdle(40000);
+      await click('.btn-team');
+      await waitFor(`[...document.querySelectorAll('.tm-run.done')].some((e) => /SHARED-FROM-APP/.test(e.innerText) || /their own K3 Labs/.test(e.innerText))`, 10000, 'the shared session');
+      check('a session run in the app then shows in the workspace', true);
+      await shot('37-workspace-shared-session');
+      await js(`window.k3.invoke('team:share', false)`);
+      const blocked = await js(`window.k3.invoke('team:call', 'GET', 'https://example.com/')`);
+      check('the window can only reach the workspace\'s own API', blocked.ok === false && blocked.status === 400, JSON.stringify(blocked));
+      await click('.tm-me .icon-btn');
+      await waitFor(`!!document.querySelector('.tm-door')`, 5000, 'signing out');
+      check('signing out deletes the saved sign-in', !store.getKey('_team'));
+      await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
     });
 
     check('no renderer console errors', consoleErrors.length === 0, consoleErrors.join(' | '));

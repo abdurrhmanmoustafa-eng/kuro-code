@@ -11,7 +11,8 @@ const DEFAULT_SETTINGS = {
   effort: 'high',
   permissionMode: 'ask',
   providers: {},
-  voice: { sttProvider: 'openai', sttModel: '', ttsEngine: 'system', ttsProvider: 'openai', ttsModel: '', ttsVoice: '', autoSpeak: true, language: '' },
+  theme: 'slate', // themes.json
+  voice: { sttProvider: 'funasr', sttModel: '', ttsEngine: 'system', ttsProvider: 'openai', ttsModel: '', ttsVoice: '', autoSpeak: true, language: '' },
   shell: 'auto',
   compactAtTokens: 180000,
   contextWindow: 128000,
@@ -36,6 +37,11 @@ const DEFAULT_SETTINGS = {
   // Switch to this model when the main one keeps failing.
   backup: { enabled: false, provider: '', model: '', afterRetries: 3, retryPrimaryMin: 10 },
   remote: { enabled: false, port: 47821 },
+  // Model filter (agent/guard): canary 'auto' | 'always' | 'off', and the fallback provider. Its key is
+  // stored encrypted as '_fallback'. Empty values fall back to FALLBACK_* environment variables.
+  guard: { canary: 'auto', fallbackBaseURL: '', fallbackModel: '', fallbackApi: '' },
+  // Shared workspace (team.js): its address, and whether this app's own runs are shown there.
+  team: { address: '', shareRuns: false },
   // Scheduled tasks: { id, name, cron, prompt, projectDir, permissionMode, enabled, lastChecked, lastRun, lastSessionId, lastError }
   schedules: [],
   // OpenTelemetry export (off by default): { enabled, endpoint, headers, logPrompts, interval }
@@ -78,7 +84,9 @@ class Store {
 
   loadSettings() {
     const s = readJson(this.settingsFile, {});
-    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}) }, backup: { ...DEFAULT_SETTINGS.backup, ...(s.backup || {}) }, remote: { ...DEFAULT_SETTINGS.remote, ...(s.remote || {}) } };
+    // Voice typing moved to FunASR in 1.5.0. Older settings switch once; a later choice is kept.
+    if (s.voice && !s.voice.funasr) s.voice = { ...s.voice, sttProvider: 'funasr', sttModel: '' };
+    return { ...DEFAULT_SETTINGS, ...s, voice: { ...DEFAULT_SETTINGS.voice, ...(s.voice || {}), funasr: true }, backup: { ...DEFAULT_SETTINGS.backup, ...(s.backup || {}) }, remote: { ...DEFAULT_SETTINGS.remote, ...(s.remote || {}) }, guard: { ...DEFAULT_SETTINGS.guard, ...(s.guard || {}) }, team: { ...DEFAULT_SETTINGS.team, ...(s.team || {}) } };
   }
 
   getSettings() {
@@ -128,6 +136,7 @@ class Store {
     const all = this.secrets();
     const out = {};
     for (const k of Object.keys(all)) {
+      if (k.startsWith('_')) continue; // not a provider: the fallback key, the workspace sign-in
       const key = this.getKey(k);
       out[k] = key ? `${key.slice(0, 6)}…${key.slice(-4)}` : '';
     }

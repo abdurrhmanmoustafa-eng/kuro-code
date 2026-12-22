@@ -135,9 +135,11 @@ async function runStream(client, params, signal, onEvent, model) {
   let thinking = '';
   let finish = null;
   let usage = null;
+  let served = null; // what the server says answered
   const calls = [];
   for await (const chunk of stream) {
     if (chunk.usage) usage = chunk.usage;
+    if (chunk.model) served = chunk.model;
     const choice = chunk.choices && chunk.choices[0];
     if (!choice) continue;
     const d = choice.delta || {};
@@ -194,6 +196,7 @@ async function runStream(client, params, signal, onEvent, model) {
     raw: null,
     provider: 'openai',
     model,
+    served,
     stopReason,
     usage: {
       input: u.prompt_tokens || 0,

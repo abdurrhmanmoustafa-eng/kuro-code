@@ -80,7 +80,7 @@ function tinyPng() {
       ? { id: 'mock', name: 'Mock OpenAI', api: 'openai', baseURL: `${mock.url}/v1`, apiKey: 'test-key', streamUsage: true, isDefaultBase: false, ...extra }
       : { id: 'anthropic', name: 'Mock Anthropic', api: 'anthropic', baseURL: mock.url, apiKey: 'test-key', isDefaultBase: false, ...extra };
 
-  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history, services: extra, requestApproval, signal, onAgent }) {
+  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history, services: extra, requestApproval, signal, onAgent, askUser }) {
     const events = [];
     const approvals = [];
     const agent = new Agent({
@@ -101,7 +101,7 @@ function tinyPng() {
           if (requestApproval) return requestApproval(req);
           return typeof approve === 'function' ? approve(req) : { decision: approve };
         },
-        askUser: async () => 'yes',
+        askUser: async (req) => (askUser ? askUser(req) : 'yes'),
       },
     });
     if (history) agent.messages = history;
@@ -1297,6 +1297,91 @@ function tinyPng() {
     assert.match(no.toolsNote, /answered in text/);
     assert.strictEqual((await checkModel(cfgFor('anthropic'), 'claude-mock')).tools, 'yes');
     await assert.rejects(checkModel(cfgFor('openai', { baseURL: 'http://127.0.0.1:9/v1' }), 'mock-model'));
+  });
+
+  await test('AskUser: questions reach the user, and picks, typed answers, skips and messages reach the model', async () => {
+    let asked;
+    const go = async (answer, prompt = '#scenario:ask go') => (await run({ prompt, askUser: async (req) => ((asked = req), answer) })).res.text;
+    const both = await go({ answers: [{ selected: ['Postgres'], other: '' }, { selected: ['Google', 'GitHub'], other: 'a magic link' }] });
+    assert.strictEqual(asked.questions.length, 2);
+    assert.strictEqual(asked.questions[0].options[0].label, 'SQLite (Recommended)');
+    assert.strictEqual(asked.questions[1].multiSelect, true);
+    assert.match(both, /Which database[^\n]*\n\s+Postgres/);
+    assert.match(both, /Which ways[^\n]*\n\s+Google, GitHub, a magic link/);
+    assert.match(await go({ answers: [{ selected: ['Postgres'], other: '' }, { selected: [], other: '' }] }), /skipped: choose for them/);
+    assert.match(await go(null), /skipped the question\. Make the most sensible choice/);
+    assert.match(await go({ message: 'Neither, use a text file' }), /the user wrote:\s+Neither, use a text file/);
+    // Other models send looser shapes.
+    await go('ok', '#scenario:tool AskUser {"question": "Tabs or spaces?", "options": ["Tabs", "Spaces", "Tabs"]}');
+    assert.deepStrictEqual(asked.questions, [{ question: 'Tabs or spaces?', header: '', options: [{ label: 'Tabs', description: '' }, { label: 'Spaces', description: '' }], multiSelect: false }]);
+    await go('ok', `#scenario:tool AskUser ${JSON.stringify({ questions: [{ question: 'Port?', options: JSON.stringify([{ value: 3000 }]) }] })}`);
+    assert.strictEqual(asked.questions[0].options[0].label, '3000');
+    assert.match(await go('ok', '#scenario:tool AskUser {"questions": []}'), /at least one question/);
+  });
+
+  await test('FunASR: downloads are checked, a bad file is refused, and nothing half-installed counts', async () => {
+    const http = require('http');
+    const { FunASR, RELEASE } = require('../electron/agent/funasr');
+    const sha = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
+    const good = Buffer.from('a small stand-in for the model');
+    let body = good;
+    const srv = http.createServer((q, r) => (q.url === '/gone' ? ((r.statusCode = 404), r.end()) : r.end(body)));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const at = (name, url = '/f') => ({ file: name, url: `http://127.0.0.1:${srv.address().port}${url}`, size: good.length, sha256: sha(good) });
+    const files = { fast: at('fast.zip'), basic: at('basic.zip'), model: at('model.gguf'), vad: at('vad.gguf') };
+    try {
+      const make = (over) => {
+        const f = new FunASR({ dir: path.join(tmpdir('funasr'), 'x'), files: { ...files, ...over }, platform: 'win32-x64' });
+        f.unpack = async (kind) => `${kind}/program.exe`;
+        f.starts = async (p) => {
+          fs.mkdirSync(path.dirname(path.join(f.dir, p)), { recursive: true });
+          fs.writeFileSync(path.join(f.dir, p), '');
+          return p.startsWith('basic'); // as on a CPU without AVX2
+        };
+        return f;
+      };
+      const ok = make();
+      assert.strictEqual(ok.status().installed, false);
+      await assert.rejects(ok.transcribe(Buffer.alloc(4)), /not set up yet/);
+      const done = await ok.install();
+      assert.strictEqual(done.installed, true, done.error);
+      assert.strictEqual(JSON.parse(fs.readFileSync(ok.marker, 'utf8')).program, 'basic/program.exe', 'falls back to the basic build');
+      fs.rmSync(path.join(ok.dir, 'model.gguf'));
+      assert.strictEqual(ok.status().installed, false, 'a missing model means not installed');
+      assert.strictEqual(ok.remove().installed, false);
+      body = Buffer.from('A small stand-in for the model');
+      const bad = make();
+      const refused = await bad.install();
+      assert.strictEqual(refused.installed, false);
+      assert.match(refused.error, /did not match its published checksum/);
+      assert.deepStrictEqual(fs.readdirSync(bad.dir), [], 'the bad file is deleted');
+      body = good;
+      assert.match((await make({ model: at('model.gguf', '/gone') }).install()).error, /download failed \(404/);
+      const other = new FunASR({ dir: tmpdir('funasr-mac'), files, platform: 'darwin-arm64' });
+      await assert.rejects(other.install(), /needs 64-bit Windows/);
+      // The pinned addresses name one exact release and one exact model version.
+      const { FILES } = require('../electron/agent/funasr');
+      for (const f of Object.values(FILES)) assert.ok((f.url.includes(`/${RELEASE}/`) || /\/resolve\/[0-9a-f]{40}\//.test(f.url)) && /^[0-9a-f]{64}$/.test(f.sha256), f.url);
+    } finally {
+      srv.close();
+    }
+  });
+
+  await test('settings: older voice settings move to FunASR once, and themes are complete', async () => {
+    const { Store } = require('../electron/store');
+    const dir = tmpdir('store');
+    fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ voice: { sttProvider: 'openai', sttModel: 'whisper-1', ttsVoice: 'Zira' } }));
+    let s = new Store(dir);
+    assert.strictEqual(s.getSettings().voice.sttProvider, 'funasr');
+    assert.strictEqual(s.getSettings().voice.ttsVoice, 'Zira');
+    assert.strictEqual(s.getSettings().theme, 'slate');
+    s.setSettings({ voice: { sttProvider: 'groq' }, theme: 'mocha' });
+    s = new Store(dir);
+    assert.strictEqual(s.getSettings().voice.sttProvider, 'groq', 'a later choice is kept');
+    assert.strictEqual(s.getSettings().theme, 'mocha');
+    const themes = require('../electron/themes.json');
+    assert.deepStrictEqual(themes.slate.colors, ['#111522', '#1E263B', '#303D59', '#536684', '#98A9C4', '#DCE3EF']);
+    for (const t of Object.values(themes)) assert.ok(t.name && t.colors.length === 6 && t.colors.every((c) => /^#[0-9A-F]{6}$/.test(c)));
   });
 
   await mcp.closeAll();

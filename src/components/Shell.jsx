@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, TriangleAlert, AudioLines, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ChevronDown, Puzzle, Search, SquarePen, GitFork,
+  Settings as SettingsIcon, Trash, FolderOpen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Pencil, TriangleAlert, Folder, KeyRound, Bug, TestTube, Rocket, BookOpen, ChevronDown, Puzzle, Search, SquarePen, GitFork, Users, Download,
 } from '../icons.js';
+import FilterChip from './FilterChip.jsx';
+import { api } from '../api.js';
 import Logo, { Wordmark } from './Logo.jsx';
 
 const base = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : 'No folder');
@@ -14,7 +16,7 @@ function when(ts) {
   return `${Math.floor(d / 86400000)}d`;
 }
 
-export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onFork, onSettings, onPlugins, onCollapse, collapsed, update, onInstallUpdate }) {
+export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onFork, onSettings, onPlugins, onTeam, onCollapse, collapsed, update, onInstallUpdate }) {
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState(null);
   const groups = useMemo(() => {
@@ -43,6 +45,9 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
       </label>
       <button className="btn-new" onClick={onNew}>
         <SquarePen /> New session <kbd>Ctrl N</kbd>
+      </button>
+      <button className="btn-new btn-team" onClick={onTeam} title="Work with one other person: shared workflows, runs and history">
+        <Users /> Shared workspace
       </button>
       <div className="session-list">
         {!sessions.length && <div className="side-empty">Your sessions will show up here.</div>}
@@ -112,8 +117,8 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
           <Rocket size={14} />
           <span className="grow">{update.state === 'ready' ? `Version ${update.version} is ready` : `Downloading ${update.version || 'update'}… ${update.percent || 0}%`}</span>
           {update.state === 'ready' && (
-            <button className="btn small primary" onClick={onInstallUpdate}>
-              Restart
+            <button className="btn small primary" onClick={onInstallUpdate} title="K3 Labs closes, installs it and opens again">
+              Update now
             </button>
           )}
         </div>
@@ -130,7 +135,7 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
   );
 }
 
-export function TopBar({ title, canRename, onRename, projectDir, collapsed, onToggleSidebar, onPickFolder, voiceMode, onToggleVoice, onSettings, panelOpen, onTogglePanel }) {
+export function TopBar({ title, canRename, onRename, projectDir, collapsed, onToggleSidebar, onPickFolder, onSettings, panelOpen, onTogglePanel, filter, onFilterSettings, update, onInstallUpdate }) {
   const [editing, setEditing] = useState(false);
   return (
     <header className="topbar">
@@ -160,9 +165,12 @@ export function TopBar({ title, canRename, onRename, projectDir, collapsed, onTo
         )}
       </div>
       <div className="spacer" />
-      <button className={`ghost-btn voice-toggle ${voiceMode ? 'on' : ''}`} onClick={onToggleVoice} title="Voice mode (Ctrl+Shift+V)">
-        <AudioLines size={15} /> {voiceMode ? 'Voice on' : 'Voice'}
-      </button>
+      <FilterChip filter={filter} onCheck={() => api.invoke('guard:check')} onSettings={onFilterSettings} />
+      {update && update.state === 'ready' && (
+        <button className="update-btn" onClick={onInstallUpdate} title={`Install version ${update.version}. K3 Labs closes and opens again.`}>
+          <Download size={14} /> Update
+        </button>
+      )}
       <button className="icon-btn" onClick={onSettings} title="Settings (Ctrl+,)">
         <SettingsIcon />
       </button>

@@ -7,6 +7,8 @@ import {
 } from '../icons.js';
 import Markdown from './Markdown.jsx';
 import DiffView from './DiffView.jsx';
+import TaskCard from './Tasks.jsx';
+import { QuestionCard } from './Questions.jsx';
 
 const TOOL_ICONS = {
   Read: FileText, Write: FilePlus, Edit: FileDiff, LS: ListTree, Glob: FileSearch, Grep: Search, Bash: SquareTerminal, BashOutput: SquareTerminal, KillShell: Square,
@@ -324,32 +326,6 @@ function ApprovalCard({ item, onRespond }) {
   );
 }
 
-function AskCard({ item, onRespond }) {
-  const [text, setText] = useState('');
-  return (
-    <div className={`approval ask fade-in ${item.resolved ? 'resolved' : ''}`}>
-      <h4>
-        <MessageCircleQuestion size={15} /> {item.question}
-      </h4>
-      {item.resolved ? (
-        <div className="tiny">Answer: {item.response == null ? '(no answer)' : String(item.response)}</div>
-      ) : (
-        <div className="row">
-          {item.options.map((o) => (
-            <button key={o} className="btn" onClick={() => onRespond(item.requestId, o)}>
-              {o}
-            </button>
-          ))}
-          <input placeholder="Type an answer…" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && text.trim() && onRespond(item.requestId, text.trim())} />
-          <button className="btn primary" disabled={!text.trim()} onClick={() => onRespond(item.requestId, text.trim())}>
-            Answer
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // Actions for queued messages and /btw cards, passed down without threading props through every card.
 const ChatActions = React.createContext({});
 
@@ -451,7 +427,7 @@ function Item({ item, depth, onRespond }) {
     case 'plan':
       return <PlanCard item={item} onRespond={onRespond} />;
     case 'ask':
-      return <AskCard item={item} onRespond={onRespond} />;
+      return <QuestionCard item={item} />;
     case 'retry':
       return <RetryNotice item={item} />;
     case 'notice': {
@@ -531,7 +507,8 @@ function buildBlocks(items, running) {
   const flush = (live) => {
     if (!turn.length) return;
     if (live) {
-      for (const it of turn) out.push({ item: it });
+      // The task card and the question card show these two themselves, so their live steps are left out.
+      for (const it of turn) if (!['TodoWrite', 'AskUser'].includes(it.name) || it.status === 'error') out.push({ item: it });
       return;
     }
     let finalIdx = -1;
@@ -647,6 +624,7 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewi
           <ChatActions.Provider value={actions}>
             {blocks.map((b) => (b.work ? <Work key={b.key} block={b} onRespond={onRespond} /> : <Item key={b.item.id} item={b.item} onRespond={onRespond} />))}
           </ChatActions.Provider>
+          <TaskCard view={view} />
           {view.interrupted && !running && onResume && (
             <div className="resume-banner fade-in">
               <TriangleAlert size={15} />

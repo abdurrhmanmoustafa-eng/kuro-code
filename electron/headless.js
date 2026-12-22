@@ -14,6 +14,7 @@ const { Store } = require('./store');
 const { Extensions } = require('./agent/extensions');
 const { McpManager } = require('./agent/mcp');
 const { PRESETS, resolveProvider } = require('./agent/providers');
+const { ModelGuard, worst } = require('./agent/guard');
 const permissions = require('./agent/permissions');
 const { HookRunner } = require('./agent/hooks');
 const { LspManager } = require('./agent/lsp');
@@ -114,6 +115,8 @@ function slimEvent(e) {
   return out;
 }
 
+let filter = null; // the model filter, installed on the first run
+
 /**
  * Run the agent once. Options:
  *   prompt (string), cwd, provider, model, effort, permissionMode ('plan'|'ask'|'acceptEdits'|'auto'),
@@ -121,11 +124,16 @@ function slimEvent(e) {
  *   appendSystemPrompt, resume (session id), continue (latest session in cwd), save (default true),
  *   mcp (default true), apiKey, baseURL, userDataDir, signal, onEvent(e),
  *   canUseTool({ toolName, input, reason, risk }) -> { decision: 'allow'|'deny', message? }
- * Returns { result, sessionId, stopReason, turns, durationMs, usage, costUsd, isError, error? }.
+ * Returns { result, sessionId, stopReason, turns, durationMs, usage, costUsd, filter, isError, error? }.
+ * filter is what the model filter saw: { status: 'healthy'|'warning'|'unknown', notes: [text] }.
  */
 async function run(opts = {}) {
   const started = Date.now();
   const env = setup(opts);
+  // The model filter's checks on each reply, against the baselines the app has learned. No canary:
+  // a short command should not spend tokens the user did not ask for.
+  if (!filter) filter = new ModelGuard({ file: path.join(env.userData, 'model-filter.json'), readOnly: true, canary: 'off' }).install();
+  let seen = { status: 'unknown', notes: [] };
   const { store, settings, cwd, cfg, mode, extensions, userData } = env;
   let session = null;
   if (opts.resume) {
@@ -156,6 +164,7 @@ async function run(opts = {}) {
   telemetry.sessionStart({ kind: opts.resume || opts.continue ? 'resumed' : 'headless' });
   telemetry.prompt(opts.prompt, { sessionId: sid });
   const emit = (e) => {
+    if (e.type === 'call_usage') seen = worst(seen, e.guard);
     if (e.type === 'call_usage') e = { ...e, cost: pricing.costOf(e.model || model, e.usage, settings.prices) };
     telemetry.agentEvent(e, { sessionId: sid, model });
     if (opts.onEvent) {
@@ -230,6 +239,7 @@ async function run(opts = {}) {
     durationMs: Date.now() - started,
     usage,
     costUsd: costUsd == null ? null : Math.round(costUsd * 1e6) / 1e6,
+    filter: seen,
     isError: !!error || ac.signal.aborted,
     ...(error ? { error: error.message } : {}),
   };
