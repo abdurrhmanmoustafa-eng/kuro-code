@@ -109,6 +109,60 @@ function script(scenario, step, ctx) {
         { tools: [call('TodoWrite', { todos: [{ content: 'Write file', status: 'completed' }, { content: 'Verify file', status: 'completed' }] })] },
         { tools: [call('TaskComplete', { summary: 'ULTRA-REPORT: everything verified.' })] },
       ][step];
+    // A plan with several open steps: the parts go to three subagents at once, then it finishes.
+    case 'ultrasplit': {
+      const list = (status) => ({ todos: ['Agree on the names', 'Build the header', 'Build the list', 'Build the footer', 'Test it all'].map((content) => ({ content, status })) });
+      return [
+        { tools: [call('TodoWrite', list('pending'))] },
+        /start those together/.test(ctx.lastResult)
+          ? { text: 'The three parts do not depend on each other, so three subagents build them at the same time.', tools: ['header', 'list', 'footer'].map((n) => call('Task', { description: `Build the ${n}`, prompt: `#scenario:look Look at ${n}.png` })) }
+          : { text: 'NO-REMINDER' },
+        { tools: [call('TodoWrite', list('completed'))] },
+        { tools: [call('TaskComplete', { summary: 'SPLIT-REPORT: three parts built at once.' })] },
+      ][step];
+    }
+    // A video made with code: hands its scenes out when subagents are on, else does them itself.
+    case 'video': {
+      const list = (status) => ({ todos: ['Settle the style and timing', 'Build the intro', 'Build the chart scene', 'Build the outro', 'Render and check'].map((content) => ({ content, status })) });
+      const parts = ['intro', 'chart', 'outro'];
+      const skills = /VIDEO-SKILL/.test(ctx.first) ? ['test-skill'] : undefined;
+      const split = /start those together/.test(ctx.allResults.join(' '));
+      return [
+        { tools: [call('TodoWrite', list('pending'))] },
+        split
+          ? { text: 'Three scenes at once.', tools: parts.map((n) => call('Task', { description: `Build the ${n} scene`, prompt: `#scenario:waitsub Build the ${n}`, ...(skills ? { skills } : {}) })) }
+          : { tools: parts.map((n) => call('Write', { file_path: `${n}.js`, content: n })) },
+        { tools: [call('TodoWrite', list('completed'))] },
+        { text: `VIDEO-DONE ${split ? 'SPLIT' : 'ALONE'}` },
+      ][step];
+    }
+    // Tries a kind of subagent, or a skill for it, that the user did not pick.
+    case 'unpicked':
+      return [
+        { tools: [call('Task', { description: 'Plan it', prompt: 'x', subagent_type: 'plan' }), call('Task', { description: 'Skill', prompt: 'x', skills: ['init'] })] },
+        { text: 'UNPICKED-DONE' },
+      ][step];
+    // Ends its turn while a background subagent works, after trying to finish too early.
+    case 'ultrabg':
+      return [
+        { tools: [call('Task', { description: 'Long part', prompt: '#scenario:waitsub go', run_in_background: true })] },
+        { tools: [call('TaskComplete', { summary: 'too early' })] },
+        { text: 'Waiting for the long part.' },
+        { tools: [call('TaskComplete', { summary: `BG-REPORT ${/task-notification/.test(JSON.stringify(ctx.messages)) ? 'NOTICE-SEEN' : 'NOTICE-MISSING'}` })] },
+      ][step];
+    case 'waitsub':
+      return [{ tools: [call('Bash', { command: 'node -e "setTimeout(() => {}, 1500)"' })] }, { text: 'WAITED' }][step];
+    // Looks at four pictures itself and has two subagents look at one each.
+    case 'gallery':
+      return [
+        { text: 'Checking the screens.', tools: ['shot-1', 'shot-2', 'shot-3', 'shot-4'].map((n) => call('Read', { file_path: `${n}.png` })) },
+        { tools: ['shot-5', 'shot-6'].map((n) => call('Task', { description: `Check ${n}`, prompt: `#scenario:look Look at ${n}.png` })) },
+        { text: 'GALLERY-DONE: all six screens look right.' },
+      ][step];
+    case 'look': {
+      const files = [...ctx.first.matchAll(/[\w-]+\.png/g)].map((m) => m[0]);
+      return [{ tools: files.map((f) => call('Read', { file_path: f })) }, { text: `LOOKED at ${ctx.images} image(s).` }][step];
+    }
     case 'ask':
       return [
         {

@@ -133,6 +133,7 @@ export function applyEvent(view, e) {
         t.status = e.cancelled ? 'cancelled' : e.denied ? 'denied' : e.isError ? 'error' : 'done';
         t.output = e.output;
         t.display = e.display;
+        if (e.images) t.images = e.images;
         t.ms = Date.now() - t.startedAt;
       }
       break;
@@ -142,7 +143,7 @@ export function applyEvent(view, e) {
       const items = [];
       if (t) {
         t.children = items;
-        t.subagent = { description: e.description, type: e.subagentType, model: e.model, effort: e.effort, mode: e.mode, status: 'running', background: !!e.background, taskId: e.taskId, worktree: e.worktree || null };
+        t.subagent = { description: e.description, type: e.subagentType, model: e.model, effort: e.effort, mode: e.mode, status: 'running', background: !!e.background, taskId: e.taskId, worktree: e.worktree || null, skills: e.skills || [] };
       }
       view.agents[e.childId] = { items, current: null, background: !!e.background };
       if (e.background) (view.bgAgents || (view.bgAgents = new Set())).add(e.childId);
@@ -278,6 +279,8 @@ export function applyEvent(view, e) {
 export function viewFromSession(s) {
   const view = newView(s.id, { todos: s.todos || [], contextTokens: s.contextTokens || 0, sessionCost: s.cost || 0, interrupted: !!s.interrupted });
   const tools = view.tools;
+  const kept = new Map();
+  for (const img of s.viewedImages || []) kept.set(img.toolUseId, [...(kept.get(img.toolUseId) || []), img]);
   for (const m of [...(s.archive || []), ...(s.messages || [])]) {
     const blocks = m.content || [];
     if (m.role === 'user') {
@@ -286,6 +289,8 @@ export function viewFromSession(s) {
           const t = tools[b.toolUseId];
           t.status = b.isError ? (/stopped this .* call before it finished/.test(textOf(b.content)) ? 'cancelled' : /denied/.test(textOf(b.content)) ? 'denied' : 'error') : 'done';
           t.output = textOf(b.content).slice(0, 6000);
+          // Not kept on this computer (a shared session, or one from an older version): what the conversation still holds.
+          if (!t.images && Array.isArray(b.content)) t.images = b.content.filter((x) => x.type === 'image' && x.data).map((x) => ({ name: x.name || t.summary || t.name, src: `data:${x.mediaType};base64,${x.data}` }));
           const plan = t.name === 'ExitPlanMode' && view.items.find((x) => x.kind === 'plan' && x.toolUseId === b.toolUseId);
           if (plan) plan.response = { decision: /approved the plan/.test(textOf(b.content)) ? 'allow' : 'deny' };
         }
@@ -307,6 +312,7 @@ export function viewFromSession(s) {
       for (const b of blocks) {
         if (b.type !== 'tool_use') continue;
         const t = { kind: 'tool', id: b.id, agentId: 'main', name: b.name, input: b.input, summary: summarizeInput(b.name, b.input), status: s.running ? 'running' : 'done', output: '' };
+        if (kept.has(b.id)) t.images = kept.get(b.id);
         view.items.push(t);
         tools[b.id] = t;
         if (b.name === 'TaskComplete') view.items.push({ kind: 'complete', id: uid(), summary: b.input && b.input.summary });

@@ -5,13 +5,12 @@
 
 const ULTRACODE = `Effort: ULTRACODE - autonomous long-horizon mode. You may run for many hours. The user is not watching each step and does not want to be asked questions.
 Operating rules:
-1. Begin by exploring the codebase, then write a detailed plan as a todo list with TodoWrite: concrete, verifiable steps. Keep exactly one item in_progress and mark items completed as soon as they are done.
+1. Begin by exploring the codebase, then write a detailed plan as a todo list with TodoWrite: concrete, verifiable steps. Keep exactly one item in_progress (several only while subagents work on them) and mark items completed as soon as they are done.
 2. Work through the whole list end to end. Make reasonable decisions yourself instead of asking; record assumptions for your final report.
 3. Verify continuously: build, run the tests, add tests for new behaviour, run the program. Never mark work complete until it is verified.
-4. Use the Task tool to run independent research or sub-tasks in parallel with subagents (several Task calls in one message run at the same time).
-5. Older context is summarized automatically when it grows large, so keep important state (decisions, paths, remaining work) in the todo list.
-6. Start long-running processes (dev servers, watchers) with run_in_background and stop them when you are done.
-7. When - and only when - every todo item is completed and verified, call TaskComplete with a full report. If you stop without calling TaskComplete you will be asked to continue.`;
+4. Older context is summarized automatically when it grows large, so keep important state (decisions, paths, remaining work) in the todo list.
+5. Start long-running processes (dev servers, watchers) with run_in_background and stop them when you are done.
+6. When - and only when - every todo item is completed and verified, call TaskComplete with a full report. If you stop without calling TaskComplete you will be asked to continue.`;
 
 const EFFORTS = {
   light: {
@@ -44,7 +43,7 @@ const EFFORTS = {
     maxTurns: 500,
     subagentEffort: 'high',
     guidance:
-      'Effort: MAX. Correctness matters more than speed or cost. Investigate deeply, plan before acting, use subagents to parallelize research, write or update tests and run them, and review your own diff before you finish.',
+      'Effort: MAX. Correctness matters more than speed or cost. Investigate deeply, plan before acting, write or update tests and run them, and review your own diff before you finish.',
   },
   ultracode: {
     id: 'ultracode',

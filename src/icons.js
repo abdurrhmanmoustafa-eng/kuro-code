@@ -37,6 +37,7 @@ export const Brain = make(L.Brain, 'Brain');
 export const Bug = make(L.Bug, 'Bug');
 export const Check = make(L.Check, 'Check');
 export const ChevronDown = make(L.ChevronDown, 'ChevronDown');
+export const ChevronLeft = make(L.ChevronLeft, 'ChevronLeft');
 export const ChevronRight = make(L.ChevronRight, 'ChevronRight');
 export const ChevronUp = make(L.ChevronUp, 'ChevronUp');
 export const Circle = make(L.Circle, 'Circle');

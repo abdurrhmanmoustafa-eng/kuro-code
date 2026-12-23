@@ -11,6 +11,8 @@ import { useVoice } from './hooks/useVoice.js';
 import TeamWindow from './team/TeamWindow.jsx';
 import QuestionPopup from './components/Questions.jsx';
 import VoiceSetup from './components/VoiceSetup.jsx';
+import UpdatePopup from './components/UpdatePopup.jsx';
+import { SUBAGENTS_DEFAULT } from './components/Subagents.jsx';
 import { applyTheme } from './theme.js';
 
 const HELP = `### K3 Labs quick guide
@@ -69,6 +71,7 @@ export default function App() {
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('high');
   const [mode, setMode] = useState('ask');
+  const [subagents, setSubagents] = useState(SUBAGENTS_DEFAULT);
   const [attachments, setAttachments] = useState([]);
   const [settingsTab, setSettingsTab] = useState(null);
   const [update, setUpdate] = useState(null);
@@ -105,6 +108,7 @@ export default function App() {
   }, [theme]);
   useEffect(() => api.on('theme:changed', (id) => setSettings((s) => s && { ...s, theme: id })), []);
   const [teamOpen, setTeamOpen] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false); // an image is open over the window
   const [filter, setFilter] = useState(null); // the model filter's status
   useEffect(() => {
     api.invoke('guard:status').then(setFilter).catch(() => {});
@@ -159,6 +163,7 @@ export default function App() {
       setModel(st.model);
       setEffort(st.effort);
       setMode(st.permissionMode);
+      setSubagents(st.subagents || SUBAGENTS_DEFAULT);
       setProjectDir(st.lastProject || null);
       setPanelOpen(window.matchMedia(MOBILE_QUERY).matches ? false : st.panelOpen !== false);
       views.current.set('draft', newView(null));
@@ -321,6 +326,7 @@ export default function App() {
       if (s.model) setModel(s.model);
       if (s.effort) setEffort(s.effort);
       if (s.permissionMode) setMode(s.permissionMode);
+      if (s.subagents) setSubagents(s.subagents);
       setAttachments([]);
     },
     [toast, refreshSessions],
@@ -435,6 +441,11 @@ export default function App() {
     saveSettings({ effort: e });
     if (activeId) api.invoke('sessions:update', activeId, { effort: e });
     if (e === 'ultracode' && mode === 'ask') toast('Ultracode works best in Full auto or Accept edits, so it is not waiting on approvals.');
+  };
+  const changeSubagents = (v) => {
+    setSubagents(v);
+    saveSettings({ subagents: v });
+    if (activeId) api.invoke('sessions:update', activeId, { subagents: v });
   };
   const changeMode = (m) => {
     setMode(m);
@@ -585,6 +596,7 @@ export default function App() {
         model,
         effort,
         permissionMode: mode,
+        subagents,
         projectDir: dir,
         queueId,
       });
@@ -778,10 +790,27 @@ export default function App() {
   const activeMeta = sessions.find((s) => s.id === activeId);
   const title = activeMeta ? activeMeta.title : 'New session';
   const question = view.running ? view.items.find((i) => i.kind === 'ask' && !i.resolved) : null;
-  const browserHidden = !!settingsTab || !!confirm || teamOpen;
+  const browserHidden = !!settingsTab || !!confirm || teamOpen || viewerOpen;
   const closeBrowser = () => {
     setBrowserExpanded(false);
     api.invoke('browser:close');
+  };
+
+  // Installing closes K3 Labs, so a working agent is worth a question first.
+  const installUpdate = () => {
+    const go = () => api.invoke('update:install').catch((e) => toast(errMsg(e), true));
+    const n = runningIds.size;
+    if (!n) return go();
+    setConfirm({
+      title: 'Update now?',
+      body: `${n === 1 ? 'An agent is' : `${n} agents are`} still working. Updating closes K3 Labs and stops ${n === 1 ? 'it' : 'them'}. You can resume when it opens again.`,
+      confirmLabel: 'Update',
+      danger: false,
+      onConfirm: () => {
+        setConfirm(null);
+        go();
+      },
+    });
   };
 
   return (
@@ -811,8 +840,6 @@ export default function App() {
         }}
         onCollapse={() => setCollapsed(true)}
         collapsed={collapsed}
-        update={api.remote ? null : update}
-        onInstallUpdate={() => api.invoke('update:install')}
       />
       <main
         className="main"
@@ -831,9 +858,10 @@ export default function App() {
           addFiles([...e.dataTransfer.files]);
         }}
       >
-        <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} onSettings={() => setSettingsTab('providers')} filter={filter} update={api.remote ? null : update} onInstallUpdate={() => api.invoke('update:install')} onFilterSettings={() => setSettingsTab('filter')} />
+        <TopBar title={title} canRename={!!activeMeta} onRename={(t) => activeMeta && renameSession(activeMeta, t)} panelOpen={panelOpen} onTogglePanel={() => togglePanel(true)} projectDir={projectDir} collapsed={collapsed} onToggleSidebar={() => setCollapsed(!collapsed)} onPickFolder={pickFolder} onSettings={() => setSettingsTab('providers')} filter={filter} update={api.remote ? null : update} onInstallUpdate={installUpdate} onFilterSettings={() => setSettingsTab('filter')} />
+        {!api.remote && <UpdatePopup update={update} busy={runningIds.size > 0} onInstall={installUpdate} />}
         <div className="chat-wrap">
-          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind} onCancelTool={cancelTool} onResume={resumeRun}>
+          <Chat view={view} tick={tick} onRespond={respond} onQueue={onQueue} onDismiss={onDismiss} onRewind={onRewind} onCancelTool={cancelTool} onResume={resumeRun} onViewer={setViewerOpen}>
             {view.items.length === 0 && (
               <Welcome
                 projectDir={projectDir}
@@ -863,6 +891,9 @@ export default function App() {
           setEffort={changeEffort}
           mode={mode}
           setMode={changeMode}
+          subagents={subagents}
+          setSubagents={changeSubagents}
+          projectDir={projectDir}
           providers={providers}
           provider={provider}
           model={model}

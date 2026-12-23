@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Paperclip, Mic, ArrowUp, X, FileText, ImageIcon, Folder, Zap, LoaderCircle } from '../icons.js';
 import { ModelPicker, EffortPicker, ModePicker } from './Pickers.jsx';
+import SubagentPicker from './Subagents.jsx';
 import { activity } from './Tasks.jsx';
 import { toolLabel } from './Chat.jsx';
 
@@ -32,7 +33,7 @@ function ContextRing({ used, total }) {
 
 export default function Composer(props) {
   const {
-    view, running, effort, setEffort, mode, setMode, providers, provider, model, setModel, onOpenSettings, fetchModels,
+    view, running, effort, setEffort, mode, setMode, subagents, setSubagents, projectDir, providers, provider, model, setModel, onOpenSettings, fetchModels,
     attachments, removeAttachment, onAttachClick, onPasteFiles, onSend, onStop, commands, voice, voiceMode, onDictate, contextWindow, onModelError, dock,
   } = props;
   const [text, setText] = useState('');
@@ -215,6 +216,7 @@ export default function Composer(props) {
             <ModelPicker providers={providers} provider={provider} model={model} onChange={setModel} onOpenSettings={onOpenSettings} fetchModels={fetchModels} onError={onModelError} />
             <EffortPicker value={effort} onChange={setEffort} />
             <ModePicker value={mode} onChange={setMode} />
+            <SubagentPicker value={subagents} onChange={setSubagents} projectDir={projectDir} onOpenSettings={onOpenSettings} />
             <span className="grow" />
             <ContextRing used={(view && view.contextTokens) || 0} total={(view && view.contextWindow) || contextWindow} />
             {running && !text.trim() ? (

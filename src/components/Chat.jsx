@@ -9,6 +9,7 @@ import Markdown from './Markdown.jsx';
 import DiffView from './DiffView.jsx';
 import TaskCard from './Tasks.jsx';
 import { QuestionCard } from './Questions.jsx';
+import { Lightbox, Thumbs, imagesOf } from './Images.jsx';
 
 const TOOL_ICONS = {
   Read: FileText, Write: FilePlus, Edit: FileDiff, LS: ListTree, Glob: FileSearch, Grep: Search, Bash: SquareTerminal, BashOutput: SquareTerminal, KillShell: Square,
@@ -88,7 +89,9 @@ function ToolCard({ item, depth = 0 }) {
   const [open, setOpen] = useState(isTask);
   const Icon = toolIcon(item.name);
   const counts = useDiffCounts(item.display);
-  const { onCancelTool } = React.useContext(ChatActions);
+  const { onCancelTool, onImage, sessionId } = React.useContext(ChatActions);
+  // An open subagent card shows its images on the steps inside it.
+  const pics = open && isTask && item.children ? item.images || [] : imagesOf(item);
   const cls = `tool ${item.status === 'error' ? 'err' : ''} ${item.status === 'denied' || item.status === 'cancelled' ? 'denied' : ''} ${isTask ? 'subagent' : ''}`;
   // Stop just this call (a long command, a stuck subagent); the run carries on without it.
   const canStop = item.status === 'running' && !item.waiting && onCancelTool && !NO_STOP.has(item.name);
@@ -116,7 +119,13 @@ function ToolCard({ item, depth = 0 }) {
         <span className="tool-name">{isTask && sub ? sub.description : toolLabel(item.name)}</span>
         {isTask && sub ? (
           <span className="tool-sum">
-            <span className="badge">{sub.type}</span> {sub.effort ? <span className="badge">{sub.effort}</span> : null}{' '}
+            <span className="badge">{sub.type}</span>{' '}
+            {(sub.skills || []).map((s) => (
+              <span key={s} className="badge" title={`Works with the skill ${s}`}>
+                <Sparkles size={11} /> {s}
+              </span>
+            ))}{' '}
+            {sub.effort ? <span className="badge">{sub.effort}</span> : null}{' '}
             {sub.worktree ? (
               <span className="badge" title={`Works in its own git worktree, branch ${sub.worktree}`}>
                 <GitFork size={11} /> worktree
@@ -140,6 +149,7 @@ function ToolCard({ item, depth = 0 }) {
             )}
           </span>
         )}
+        <Thumbs images={pics} sessionId={sessionId} onOpen={onImage} />
         <span className="tool-status">{status}</span>
         {canStop && (
           <button
@@ -390,6 +400,7 @@ function BtwCard({ item }) {
 }
 
 function Item({ item, depth, onRespond }) {
+  const { onImage } = React.useContext(ChatActions);
   switch (item.kind) {
     case 'btw':
       return <BtwCard item={item} />;
@@ -401,7 +412,9 @@ function Item({ item, depth, onRespond }) {
             <div className="atts">
               {item.attachments.map((a, i) =>
                 a.kind === 'image' && a.preview ? (
-                  <img key={i} src={a.preview} alt={a.name} title={a.name} />
+                  <button key={i} className="att-img" title={a.name} aria-label={`Open ${a.name}`} onClick={() => onImage && onImage(a)}>
+                    <img src={a.preview} alt={a.name} />
+                  </button>
                 ) : (
                   <span key={i} className="att">
                     <FileText size={14} /> <span className="an">{a.name}</span>
@@ -564,12 +577,16 @@ function buildBlocks(items, running) {
 
 function Work({ block, onRespond }) {
   const [open, setOpen] = useState(false);
+  const { onImage, sessionId } = React.useContext(ChatActions);
   const label = block.ms ? `Worked for ${fmtWorked(block.ms)}` : 'Worked';
   return (
     <div className={`work ${open ? 'open' : ''}`}>
-      <button className="work-toggle" onClick={() => setOpen(!open)}>
-        {label} <span className="dim">· {block.tools} {block.tools === 1 ? 'step' : 'steps'}{block.warns ? ` · ${block.warns} ${block.warns === 1 ? 'warning' : 'warnings'}` : ''}</span> {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-      </button>
+      <div className="work-row">
+        <button className="work-toggle" onClick={() => setOpen(!open)}>
+          {label} <span className="dim">· {block.tools} {block.tools === 1 ? 'step' : 'steps'}{block.warns ? ` · ${block.warns} ${block.warns === 1 ? 'warning' : 'warnings'}` : ''}</span> {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+        {!open && <Thumbs images={block.work.flatMap(imagesOf)} sessionId={sessionId} onOpen={onImage} />}
+      </div>
       {open && (
         <div className="work-body">
           {block.work.map((it) => (
@@ -591,7 +608,7 @@ function sliceStart(items, limit) {
   return 0;
 }
 
-export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewind, onCancelTool, onResume, children }) {
+export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewind, onCancelTool, onResume, onViewer, children }) {
   const ref = useRef(null);
   const [limit, setLimit] = useState(250);
   const stick = useRef(true);
@@ -610,9 +627,19 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewi
   const start = view ? sliceStart(view.items, limit) : 0;
   const blocks = view ? buildBlocks(view.items.slice(start), !!view.running) : [];
   const running = !!(view && view.running);
-  const actions = useMemo(() => ({ onQueue, onDismiss, onRewind, onCancelTool: running ? onCancelTool : null, running }), [onQueue, onDismiss, onRewind, onCancelTool, running]);
+  const sessionId = view && view.id;
+  const [image, setImage] = useState(null); // the one open in the viewer
+  const all = image && view ? view.items.flatMap(imagesOf) : [];
+  const viewing = all.includes(image);
+  useEffect(() => {
+    if (!viewing || !onViewer) return undefined;
+    onViewer(true);
+    return () => onViewer(false);
+  }, [viewing, onViewer]);
+  const actions = useMemo(() => ({ onQueue, onDismiss, onRewind, onCancelTool: running ? onCancelTool : null, running, onImage: setImage, sessionId }), [onQueue, onDismiss, onRewind, onCancelTool, running, sessionId]);
   return (
     <div className="chat" ref={ref} onScroll={onScroll}>
+      {viewing && <Lightbox images={all} image={image} sessionId={sessionId} onShow={setImage} onClose={() => setImage(null)} />}
       {children}
       {view && (
         <div className="chat-inner">

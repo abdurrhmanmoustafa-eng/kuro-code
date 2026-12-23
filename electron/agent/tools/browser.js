@@ -3,6 +3,7 @@
 const { truncateMiddle } = require('./util');
 
 const ACTIONS = ['navigate', 'snapshot', 'click', 'type', 'press', 'scroll', 'back', 'forward', 'reload', 'screenshot', 'wait', 'ask_user'];
+const BUSY_MS = 2 * 60 * 1000;
 const QUIET = new Set(['snapshot', 'screenshot', 'wait']);
 
 function describe(i) {
@@ -62,6 +63,16 @@ const Browser = {
     const b = ctx.services.browser;
     if (!b) return { isError: true, content: 'The browser is not available here.' };
     const a = input.action;
+    // There is one browser: helpers working at the same time must not steer it away from each other.
+    const me = ctx.agent;
+    if (me && me.session) {
+      const o = me.session.browserUser;
+      const family = (x, y) => x === y || x.startsWith(`${y}>`) || y.startsWith(`${x}>`);
+      if (o && o.agent.running && Date.now() - o.at < BUSY_MS && !family(o.agent.id, me.id)) {
+        return { isError: true, content: `Another subagent ("${o.agent.label}") is using the browser, and there is only one. Do other work first and try again later, or finish without it and say so in your report.` };
+      }
+      me.session.browserUser = { agent: me, at: Date.now() };
+    }
     // You may be driving: wait until the browser is handed back.
     let note = '';
     if (a !== 'ask_user' && b.control === 'user') {

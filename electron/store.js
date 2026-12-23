@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
   model: 'claude-opus-5-5',
   effort: 'high',
   permissionMode: 'ask',
+  // Subagents: whether the agent may use them, and the kinds and skills the user picked (empty = any).
+  subagents: { on: true, agents: [], skills: [] },
   providers: {},
   theme: 'slate', // themes.json
   claudeSync: false, // copy new Claude Code sessions at every start
@@ -216,6 +218,7 @@ class Store {
     } catch {
       /* already gone */
     }
+    if (this.onDelete) this.onDelete(id);
     writeJsonAtomic(this.indexFile, this.index().filter((x) => x.id !== id));
   }
 }

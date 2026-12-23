@@ -122,7 +122,7 @@ let filter = null; // the model filter, installed on the first run
  *   prompt (string), cwd, provider, model, effort, permissionMode ('plan'|'ask'|'acceptEdits'|'auto'),
  *   allowedTools / disallowedTools (permission rules, e.g. "Bash(npm test:*)"), maxTurns,
  *   appendSystemPrompt, resume (session id), continue (latest session in cwd), save (default true),
- *   mcp (default true), apiKey, baseURL, userDataDir, signal, onEvent(e),
+ *   mcp (default true), subagents (false: do not use any), apiKey, baseURL, userDataDir, signal, onEvent(e),
  *   canUseTool({ toolName, input, reason, risk }) -> { decision: 'allow'|'deny', message? }
  * Returns { result, sessionId, stopReason, turns, durationMs, usage, costUsd, filter, isError, error? }.
  * filter is what the model filter saw: { status: 'healthy'|'warning'|'unknown', notes: [text] }.
@@ -182,6 +182,7 @@ async function run(opts = {}) {
     model,
     effort,
     permissionMode: mode,
+    subagents: opts.subagents === false ? { on: false } : session && session.subagents,
     settings,
     maxTurns: opts.maxTurns || null,
     appendSystemPrompt: opts.appendSystemPrompt || null,

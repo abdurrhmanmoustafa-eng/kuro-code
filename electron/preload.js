@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const INVOKE = new Set([
   'app:info', 'settings:get', 'settings:set', 'keys:status', 'keys:set', 'providers:list', 'models:list', 'provider:test',
   'dialog:openFolder', 'dialog:openFiles', 'project:remember', 'attachments:fromPaths', 'attachments:fromData',
-  'sessions:list', 'sessions:load', 'sessions:delete', 'sessions:rename', 'sessions:update', 'sessions:fork', 'schedules:list', 'schedules:describe', 'schedules:save', 'schedules:toggle', 'schedules:delete', 'schedules:runNow', 'telemetry:status', 'telemetry:test',
+  'sessions:list', 'sessions:load', 'sessions:delete', 'sessions:rename', 'sessions:update', 'sessions:fork', 'images:get', 'schedules:list', 'schedules:describe', 'schedules:save', 'schedules:toggle', 'schedules:delete', 'schedules:runNow', 'telemetry:status', 'telemetry:test',
   'agent:send', 'agent:queue', 'agent:btw', 'agent:stop', 'agent:cancelTool', 'agent:tasks', 'lsp:status', 'lsp:stopAll', 'git:status', 'git:diff', 'git:stage', 'git:unstage', 'git:commit', 'git:push', 'git:log', 'git:worktrees', 'git:worktreeCreate', 'git:worktreeRemove', 'agent:stopTask', 'agent:resume', 'session:rewind', 'session:rewindInfo', 'usage:summary', 'memory:get', 'memory:set', 'agent:respond', 'agent:compact',
   'context:inspect', 'voice:transcribe', 'voice:speak',
   'skills:list', 'skills:create', 'commands:list', 'agents:list', 'agents:save', 'agents:remove',

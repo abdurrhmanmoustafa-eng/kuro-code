@@ -2,7 +2,7 @@
 // Auto-update from the GitHub releases named in package.json "build.publish". The installed app
 // checks shortly after launch, every half hour and when its window is used again, and downloads a new
 // version in the background. The Update button then does the rest: K3 Labs closes, the installer runs
-// without its window, and K3 Labs opens again. Without a click it installs on the next quit.
+// without its window, and K3 Labs opens again. Nothing is installed without a click.
 const { autoUpdater } = require('electron-updater');
 
 const EVERY_MS = 30 * 60 * 1000;
@@ -25,16 +25,19 @@ function init({ app, emit, selftest }) {
     return;
   }
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.on('checking-for-update', () => set({ state: 'checking' }));
-  autoUpdater.on('update-not-available', () => set({ state: 'latest', checkedAt: Date.now() }));
-  autoUpdater.on('update-available', (info) => set({ state: 'downloading', version: info.version, percent: 0 }));
-  autoUpdater.on('download-progress', (p) => set({ ...state, state: 'downloading', percent: Math.round(p.percent || 0) }));
+  autoUpdater.autoInstallOnAppQuit = false;
+  // Looking again never takes away an update that is already downloaded.
+  const waiting = () => state.state === 'ready';
+  autoUpdater.on('checking-for-update', () => waiting() || set({ state: 'checking' }));
+  autoUpdater.on('update-not-available', () => waiting() || set({ state: 'latest', checkedAt: Date.now() }));
+  autoUpdater.on('update-available', (info) => (waiting() && state.version === info.version) || set({ state: 'downloading', version: info.version, percent: 0 }));
+  autoUpdater.on('download-progress', (p) => waiting() || set({ ...state, state: 'downloading', percent: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => set({ state: 'ready', version: info.version }));
-  autoUpdater.on('error', (e) => set({ state: 'error', message: String((e && e.message) || e).split('\n')[0].slice(0, 200) }));
+  autoUpdater.on('error', (e) => waiting() || set({ state: 'error', message: String((e && e.message) || e).split('\n')[0].slice(0, 200) }));
   let last = Date.now();
   const check = () => {
-    if (['checking', 'downloading', 'ready'].includes(state.state)) return; // a waiting update keeps its button
+    // A downloaded update keeps its button; a newer one that comes out meanwhile takes its place.
+    if (['checking', 'downloading'].includes(state.state)) return;
     last = Date.now();
     autoUpdater.checkForUpdates().catch(() => {});
   };

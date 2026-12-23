@@ -10,6 +10,8 @@ const zlib = require('zlib');
 const { startMockServer } = require('./mock-llm');
 const { Agent } = require('../electron/agent/agent');
 const { Checkpoints } = require('../electron/checkpoints');
+const { ViewedImages } = require('../electron/viewed-images');
+const { Browser } = require('../electron/agent/tools/browser');
 const { ProjectMemory } = require('../electron/agent/memory');
 const pricing = require('../electron/agent/pricing');
 const { Extensions } = require('../electron/agent/extensions');
@@ -80,7 +82,7 @@ function tinyPng() {
       ? { id: 'mock', name: 'Mock OpenAI', api: 'openai', baseURL: `${mock.url}/v1`, apiKey: 'test-key', streamUsage: true, isDefaultBase: false, ...extra }
       : { id: 'anthropic', name: 'Mock Anthropic', api: 'anthropic', baseURL: mock.url, apiKey: 'test-key', isDefaultBase: false, ...extra };
 
-  async function run({ api = 'openai', prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history, services: extra, requestApproval, signal, onAgent, askUser }) {
+  async function run({ api = 'openai', subagents, prompt, blocks, cwd, effort = 'high', permissionMode = 'auto', approve = 'allow', model, agentSettings, cfg, onEvent, history, services: extra, requestApproval, signal, onAgent, askUser }) {
     const events = [];
     const approvals = [];
     const agent = new Agent({
@@ -89,6 +91,7 @@ function tinyPng() {
       model: model || (api === 'openai' ? 'mock-model' : 'claude-opus-5-5'),
       effort,
       permissionMode,
+      subagents,
       settings: { ...settings, ...(agentSettings || {}) },
       services: { extensions, mcp, userHome: home, ...(extra || {}) },
       hooks: {
@@ -227,6 +230,117 @@ function tinyPng() {
     const rejected = events.find((e) => e.type === 'tool_end' && e.name === 'TaskComplete' && e.isError);
     assert.ok(rejected && /not completed/.test(rejected.output), 'early TaskComplete rejected');
     assert.ok(events.some((e) => e.type === 'task_complete'));
+  });
+
+  await test('Ultracode: a heavy plan is split between subagents that run at the same time, and their images are kept', async () => {
+    const cwd = tmpdir('split');
+    for (const n of ['header', 'list', 'footer']) fs.writeFileSync(path.join(cwd, `${n}.png`), tinyPng());
+    const store = new ViewedImages(tmpdir('viewed'), { thumb: () => 'data:image/jpeg;base64,AA==' });
+    const kept = [];
+    const { res, events } = await run({ api: 'anthropic', prompt: '#scenario:ultrasplit build the page', effort: 'ultracode', cwd, services: { viewedImages: (from, blocks) => (kept.push(from), store.add('s1', from, blocks)) } });
+    assert.match(res.text, /SPLIT-REPORT/);
+    const starts = events.map((e, i) => (e.type === 'subagent_start' ? i : -1)).filter((i) => i >= 0);
+    const firstEnd = events.findIndex((e) => e.type === 'subagent_end');
+    assert.strictEqual(starts.length, 3);
+    assert.ok(starts.every((i) => i < firstEnd), 'all three started before the first one finished');
+    const shown = events.filter((e) => e.type === 'tool_end' && e.images);
+    assert.deepStrictEqual(shown.map((e) => e.images[0].name).sort(), ['footer.png', 'header.png', 'list.png']);
+    assert.ok(shown.every((e) => e.agentId !== 'main' && !JSON.stringify(e.images).includes(tinyPng().toString('base64'))), 'events carry previews, not the full image');
+    assert.ok(kept.every((k) => /^main>/.test(k.agentId)));
+    assert.strictEqual(store.list('s1').length, 3);
+    assert.strictEqual(store.get('s1', shown[0].images[0].id), `data:image/png;base64,${tinyPng().toString('base64')}`);
+    assert.strictEqual(store.get('s1', '../s1/index.jsonl'), null);
+    assert.deepStrictEqual(store.list('../s1'), []);
+    store.copy('s1', 's2');
+    store.remove('s1');
+    assert.deepStrictEqual([store.list('s1').length, store.list('s2').length], [0, 3]);
+  });
+
+  const askedWith = (before) => mock.requests.slice(before).filter((r) => r.method === 'POST').map((r) => r.body);
+  const toolNames = (body) => (body.tools || []).map((t) => (t.function || t).name);
+  const systemOf = (body) => (body.system ? JSON.stringify(body.system) : JSON.stringify(body.messages.find((m) => m.role === 'system' || m.role === 'developer')));
+
+  await test('subagents on: a task like a video made with code is split at any effort level', async () => {
+    for (const effort of ['light', 'medium', 'high', 'max']) {
+      const before = mock.requests.length;
+      const { res, events } = await run({ prompt: '#scenario:video make a video', effort, cwd: tmpdir('video'), subagents: { on: true } });
+      assert.match(res.text, /VIDEO-DONE SPLIT/, effort);
+      const starts = events.map((e, i) => (e.type === 'subagent_start' ? i : -1)).filter((i) => i >= 0);
+      assert.strictEqual(starts.length, 3);
+      assert.ok(starts.every((i) => i < events.findIndex((e) => e.type === 'subagent_end')), 'they work at the same time');
+      assert.match(systemOf(askedWith(before)[0]), /turned subagents on/);
+    }
+  });
+
+  await test('subagents off: one agent does everything, with Ultracode too', async () => {
+    for (const [effort, scenario] of [['high', 'video'], ['ultracode', 'ultrasplit']]) {
+      const before = mock.requests.length;
+      const cwd = tmpdir('alone');
+      const { res, events } = await run({ prompt: `#scenario:${scenario} make a video`, effort, cwd, subagents: { on: false } });
+      assert.ok(!events.some((e) => e.type === 'subagent_start'), effort);
+      if (scenario === 'video') {
+        assert.match(res.text, /VIDEO-DONE ALONE/);
+        assert.ok(fs.existsSync(path.join(cwd, 'outro.js')));
+      }
+      const bodies = askedWith(before);
+      assert.ok(bodies.every((b) => !toolNames(b).some((n) => ['Task', 'TaskOutput', 'TaskStop', 'SendMessage'].includes(n))), 'no subagent tools are offered');
+      assert.match(systemOf(bodies[0]), /turned subagents off/);
+      assert.ok(!/Task tool|start those together/.test(JSON.stringify(bodies[bodies.length - 1])), 'nothing suggests splitting');
+    }
+  });
+
+  await test('subagents: the switch can change while the agent works', async () => {
+    let agent;
+    const { events } = await run({ prompt: '#scenario:video make a video', cwd: tmpdir('flip'), subagents: { on: true }, onAgent: (a) => (agent = a), onEvent: (e) => e.type === 'tool_end' && e.name === 'TodoWrite' && agent.setSubagents({ on: false }) });
+    assert.ok(!events.some((e) => e.type === 'subagent_start'));
+    assert.ok(events.some((e) => e.type === 'tool_end' && e.name === 'Task' && e.isError), 'a call the model had already decided on is refused');
+  });
+
+  await test('subagents: picked skills are loaded for them, and only picked kinds and skills are used', async () => {
+    const picks = { on: true, agents: ['general-purpose', 'explore'], skills: ['test-skill'] };
+    const before = mock.requests.length;
+    const { res, events } = await run({ prompt: '#scenario:video VIDEO-SKILL make a video', cwd: tmpdir('skilled'), subagents: picks });
+    assert.match(res.text, /VIDEO-DONE SPLIT/);
+    assert.ok(events.filter((e) => e.type === 'subagent_start').every((e) => e.skills.join() === 'test-skill'));
+    const bodies = askedWith(before);
+    const task = bodies[0].tools.map((t) => t.function || t).find((t) => t.name === 'Task');
+    assert.deepStrictEqual((task.parameters || task.input_schema).properties.skills.items.enum, ['test-skill']);
+    assert.ok(/- explore:/.test(task.description) && !/- plan:/.test(task.description));
+    const subs = bodies.filter((b) => /You are a subagent/.test(systemOf(b)));
+    assert.strictEqual(subs.length, 6);
+    assert.ok(subs.every((b) => /SKILL-BODY-MARKER/.test(JSON.stringify(b.messages)) && /user picked these skills/.test(systemOf(b))), 'each one starts with the skill');
+    const no = await run({ prompt: '#scenario:unpicked go', subagents: picks });
+    const errors = no.events.filter((e) => e.type === 'tool_end' && e.name === 'Task').map((e) => e.output);
+    assert.match(errors[0], /did not pick the subagent "plan"/);
+    assert.match(errors[1], /No skill named|did not pick the skill/);
+    const denied = await run({ prompt: '#scenario:video VIDEO-SKILL make a video', cwd: tmpdir('denied'), subagents: picks, agentSettings: { permissions: { deny: ['Skill(test-skill)'], allow: [], ask: [] } } });
+    assert.ok(denied.events.some((e) => e.type === 'tool_end' && e.name === 'Task' && e.isError && /permission rule/.test(e.output)));
+  });
+
+  await test('the split reminder comes once', async () => {
+    const { events } = await run({ api: 'openai', prompt: '#scenario:ultrasplit go', effort: 'ultracode', cwd: tmpdir('split2') });
+    assert.strictEqual(events.filter((e) => e.type === 'tool_end' && /start those together/.test(e.output)).length, 1);
+  });
+
+  await test('Ultracode: waits for its background subagents and cannot finish before them', async () => {
+    const { res, events } = await run({ api: 'openai', prompt: '#scenario:ultrabg go', effort: 'ultracode' });
+    assert.match(res.text, /BG-REPORT NOTICE-SEEN/);
+    const early = events.find((e) => e.type === 'tool_end' && e.name === 'TaskComplete' && e.isError);
+    assert.match(early.output, /still working/);
+    assert.ok(!events.some((e) => e.type === 'notice' && /not marked complete/.test(e.text)), 'waiting is not a nudge');
+  });
+
+  await test('browser: subagents working at the same time cannot steer it away from each other', async () => {
+    const session = {};
+    const agent = (id) => ({ id, label: id, running: true, session });
+    const browser = { setAction() {}, ensure: () => ({}), screenshot: async () => 'AA==', state: () => ({ url: 'http://x/', title: 'X' }) };
+    const go = (a) => Browser.run({ action: 'screenshot' }, { agent: a, services: { browser } });
+    const [main, one, two] = [agent('main'), agent('main>1'), agent('main>2')];
+    assert.ok(!(await go(main)).isError);
+    assert.ok(!(await go(one)).isError, 'a subagent may use it after its parent');
+    assert.match((await go(two)).content, /using the browser/);
+    one.running = false;
+    assert.ok(!(await go(two)).isError, 'free once the first one is done');
   });
 
   await test('permissions: a denied Bash call is not executed', async () => {

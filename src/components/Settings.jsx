@@ -1223,7 +1223,7 @@ function UpdateRow() {
     u.state === 'disabled' ? `Updates are off in this ${u.reason}.`
     : u.state === 'checking' ? 'Checking for updates…'
     : u.state === 'downloading' ? `Downloading version ${u.version}… ${u.percent || 0}%`
-    : u.state === 'ready' ? `Version ${u.version} is downloaded and installs when you restart.`
+    : u.state === 'ready' ? `Version ${u.version} is downloaded and ready to install.`
     : u.state === 'latest' ? "You're on the latest version."
     : u.state === 'error' ? `Couldn't check for updates: ${u.message}`
     : 'Updates download automatically in the background.';

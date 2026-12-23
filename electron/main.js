@@ -21,8 +21,10 @@ const THEMES = require('./themes.json');
 const { killAllBackground, detectShell, listBackground, killBackground } = require('./agent/tools/shell');
 const { BrowserController } = require('./browser');
 const { EFFORTS, ORDER } = require('./agent/effort');
+const { normalizeSubagents } = require('./agent/subagents');
 const updater = require('./updater');
 const { Checkpoints } = require('./checkpoints');
+const { ViewedImages } = require('./viewed-images');
 const { ProjectMemory } = require('./agent/memory');
 const pricing = require('./agent/pricing');
 const { RemoteServer } = require('./remote');
@@ -57,6 +59,7 @@ let mcp;
 let mcpProject = null;
 let browser = null;
 let checkpoints = null;
+let viewedImages = null;
 let memory = null;
 let lsp = null;
 let limitWarnedDay = null;
@@ -281,6 +284,17 @@ async function normalizeImage(data, mediaType) {
   }
 }
 
+// A small preview for the chat. PNG and JPEG only; other types are shown from the full image.
+function imageThumb(buf) {
+  const img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, Math.max(120 / width, 90 / height));
+  const small = scale < 1 ? img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' }) : img;
+  const url = `data:image/jpeg;base64,${small.toJPEG(72).toString('base64')}`;
+  return url.length < 60000 ? url : null; // a very long, thin picture
+}
+
 function providerCfg(providerId) {
   if (providerId === 'workspace') return team.provider(); // the shared workspace's API key
   return resolveProvider(providerId, store.getSettings(), (id) => store.getKey(id));
@@ -398,6 +412,8 @@ function startRun(s, blocks, opts = {}) {
     saveTimer = setTimeout(persist, 1500);
   };
   let shared = null; // set if this run is shown in the shared workspace
+  const rt = runtimeFor(s.id);
+  const roots = rt.imageRoots || (rt.imageRoots = new Map());
   const emit = (e) => {
     if (shared) shared.event(e);
     if (e.type === 'call_usage') {
@@ -411,6 +427,9 @@ function startRun(s, blocks, opts = {}) {
       return;
     }
     if (e.type === 'mode_changed' && e.agentId === 'main') s.permissionMode = e.mode;
+    // Which of the main agent's calls each subagent belongs to: after a restart, only that call is
+    // left in the chat to show the subagent's images on.
+    if (e.type === 'subagent_start') roots.set(e.childId, roots.get(e.agentId) || e.toolUseId);
     telemetry.agentEvent(e, { sessionId: s.id, model: s.model });
     send('agent:event', { sessionId: s.id, ...e });
     if (e.type === 'assistant_end' || e.type === 'tool_end' || e.type === 'compact_end' || e.type === 'mode_changed') schedulePersist();
@@ -432,10 +451,11 @@ function startRun(s, blocks, opts = {}) {
     model: s.model,
     effort: s.effort,
     permissionMode: s.permissionMode,
+    subagents: s.subagents,
     settings,
-    services: { extensions, mcp, normalizeImage, browser, memory, backupTarget, checkpoint: (file) => checkpoints.record(s.id, turnId, file), ...agentSecurityServices(s, s.projectDir || os.homedir()) },
+    services: { extensions, mcp, normalizeImage, viewedImages: ({ agentId, toolUseId, name }, blocks) => viewedImages.add(s.id, { toolUseId: roots.get(agentId) || toolUseId, name }, blocks), browser, memory, backupTarget, checkpoint: (file) => checkpoints.record(s.id, turnId, file), ...agentSecurityServices(s, s.projectDir || os.homedir()) },
     hooks: { emit, requestApproval: (req) => ask('approval', req), askUser: (req) => ask('question', req) },
-    session: runtimeFor(s.id),
+    session: rt,
     messages: s.messages,
     archive: s.archive,
     todos: s.todos,
@@ -938,6 +958,8 @@ function registerIpc() {
     const s = store.loadSession(id);
     const r = runs.get(id);
     if (s) s.running = !!r;
+    if (s) s.viewedImages = viewedImages.list(id);
+    if (s && r && r.session.subagents) s.subagents = r.session.subagents;
     // Saved as running but not running now: K3 Labs closed or crashed during the run.
     if (s) s.interrupted = !r && !!(s.runState && s.runState.running);
     // A running session's newest messages are still in memory; the file lags a little behind.
@@ -992,12 +1014,21 @@ function registerIpc() {
     delete copy.shared; // a fork belongs to whoever made it
     const fork = { ...copy, id: crypto.randomUUID(), title: `${src.title.replace(/ \(fork( \d+)?\)$/, '')} (fork)`, titleSource: 'user', forkedFrom: id, createdAt: now, updatedAt: now };
     store.saveSession(fork);
+    try {
+      viewedImages.copy(id, fork.id);
+    } catch {
+      /* the copy works without them */
+    }
     return { id: fork.id, title: fork.title };
   });
+  // The full-size version of an image shown in a session's chat.
+  h('images:get', (sessionId, imageId) => viewedImages.get(sessionId, imageId));
   h('sessions:update', (id, patch) => {
+    if (patch.subagents) patch = { ...patch, subagents: normalizeSubagents(patch.subagents) };
     const r = runs.get(id);
     if (r) {
       if (patch.permissionMode) r.agent.permissionMode = patch.permissionMode;
+      if (patch.subagents) r.agent.setSubagents(patch.subagents);
       // A model switch mid-run takes effect from the agent's next model call.
       if (patch.model) {
         const cfg = providerCfg(patch.provider || r.session.provider);
@@ -1007,12 +1038,12 @@ function registerIpc() {
         r.agent.onBackup = false;
         send('agent:event', { sessionId: id, type: 'model_changed', provider: cfg.id, model: patch.model });
       }
-      Object.assign(r.session, pick(patch, ['permissionMode', 'provider', 'model', 'effort']));
+      Object.assign(r.session, pick(patch, ['permissionMode', 'provider', 'model', 'effort', 'subagents']));
       return;
     }
     const s = store.loadSession(id);
     if (!s) return;
-    Object.assign(s, pick(patch, ['provider', 'model', 'effort', 'permissionMode', 'projectDir', 'title']));
+    Object.assign(s, pick(patch, ['provider', 'model', 'effort', 'permissionMode', 'projectDir', 'title', 'subagents']));
     store.saveSession(s);
   });
 
@@ -1045,6 +1076,7 @@ function registerIpc() {
     }
     if (text.trim()) telemetry.prompt(text, { sessionId: s.id });
     Object.assign(s, pick(req, ['provider', 'model', 'effort', 'permissionMode']));
+    s.subagents = normalizeSubagents(req.subagents || s.subagents || settings.subagents);
     if (req.projectDir) s.projectDir = req.projectDir;
     let fresh = false;
     if ((s.title === 'New session' || !s.messages.length) && s.titleSource !== 'user' && req.text && req.text.trim()) {
@@ -1302,7 +1334,7 @@ function registerIpc() {
     const s = store.loadSession(sessionId);
     if (!s || s.messages.length < 2) throw new Error('Nothing to compact yet.');
     const cfg = providerCfg(s.provider);
-    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, settings: store.getSettings(), services: { extensions, mcp, ...agentSecurityServices(s, s.projectDir || os.homedir()) }, hooks: { emit: (e) => (e.type === 'call_usage' ? trackCost(e.model, e.usage, sessionId, s) : send('agent:event', { sessionId, ...e })) }, messages: s.messages, archive: s.archive, todos: s.todos });
+    const agent = new Agent({ cwd: s.projectDir || os.homedir(), cfg, model: s.model, effort: s.effort, subagents: s.subagents, settings: store.getSettings(), services: { extensions, mcp, ...agentSecurityServices(s, s.projectDir || os.homedir()) }, hooks: { emit: (e) => (e.type === 'call_usage' ? trackCost(e.model, e.usage, sessionId, s) : send('agent:event', { sessionId, ...e })) }, messages: s.messages, archive: s.archive, todos: s.todos });
     const summary = await agent.compact(new AbortController().signal, { continuing: false, trigger: 'manual', instructions: String(instructions || '') });
     s.messages = agent.messages;
     s.archive = agent.archive;
@@ -1323,6 +1355,7 @@ function registerIpc() {
       model: (s && s.model) || req.model || '',
       effort: (s && s.effort) || req.effort,
       permissionMode: (s && s.permissionMode) || req.mode,
+      subagents: (s && s.subagents) || req.subagents,
       settings: store.getSettings(),
       services: { extensions, mcp, memory, ...agentSecurityServices(s || { id: null }, cwd) },
       hooks: { emit: () => {} },
@@ -1610,6 +1643,14 @@ app.whenReady().then(async () => {
   app.setAppUserModelId('com.k3labs.app');
   store = new Store(app.getPath('userData'), safeStorage);
   checkpoints = new Checkpoints(path.join(app.getPath('userData'), 'checkpoints'));
+  viewedImages = new ViewedImages(path.join(app.getPath('userData'), 'viewed-images'), { thumb: imageThumb });
+  store.onDelete = (id) => {
+    try {
+      viewedImages.remove(id);
+    } catch {
+      /* in use; nothing else needs them */
+    }
+  };
   memory = new ProjectMemory(path.join(app.getPath('userData'), 'memory'));
   extensions = new Extensions({ home: process.env.K3_HOME || path.join(os.homedir(), '.k3labs'), builtinPluginsDir: path.join(RESOURCES, 'plugins'), getSettings: () => store.getSettings() });
   mcp = new McpManager({ onChange: () => send('mcp:changed', mcp.status()) });

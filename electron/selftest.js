@@ -79,7 +79,7 @@ async function run({ win, store, app, browser, checkSchedules }) {
     waitFor(`(() => { const v = window.__k3.views.get(window.__k3.active()); return !!v && !v.running && v.items.length > 1; })()`, ms, 'the run to finish');
   // Finished runs fold their steps behind "Worked for ..."; open them to inspect tool cards.
   const expandWork = async () => {
-    await js(`(() => { document.querySelectorAll('.work:not(.open) > .work-toggle').forEach((b) => b.click()); return true; })()`);
+    await js(`(() => { document.querySelectorAll('.work:not(.open) .work-toggle').forEach((b) => b.click()); return true; })()`);
     await sleep(150);
   };
   const newSession = async () => {
@@ -486,6 +486,58 @@ await step('plan mode', async () => {
       await newSession();
     });
 
+    await step('viewed images', async () => {
+      const urls = await js(`[1, 2, 3, 4, 5, 6].map((n) => {
+        const c = document.createElement('canvas'); c.width = 1280; c.height = 800;
+        const g = c.getContext('2d');
+        g.fillStyle = '#111827'; g.fillRect(0, 0, 1280, 800); g.fillStyle = '#0b1220'; g.fillRect(0, 0, 280, 800);
+        g.fillStyle = 'hsl(' + n * 55 + ' 70% 60%)'; g.fillRect(330, 60, 420, 60); g.fillRect(330, 170, 860, 300);
+        g.font = 'bold 60px sans-serif'; g.fillText('Screen ' + n, 330, 600);
+        return c.toDataURL('image/png');
+      })`);
+      urls.forEach((u, i) => fs.writeFileSync(path.join(project, `shot-${i + 1}.png`), Buffer.from(u.split(',')[1], 'base64')));
+      await newSession();
+      await send('#scenario:gallery Check the screens');
+      await waitFor(`document.querySelectorAll('.tool .thumb img').length >= 4`, 10000, 'previews while it works');
+      await waitIdle();
+      const row = () => js(`(() => { const r = document.querySelector('.work-row'); return r && { n: r.querySelectorAll('.thumb img').length, more: (r.querySelector('.thumb-more') || {}).textContent, small: [...r.querySelectorAll('.thumb img')].every((i) => i.src.length < 20000 && i.naturalWidth > 0) }; })()`);
+      const live = await row();
+      check('images the agent and its subagents looked at show as previews on the folded line', live && live.n === 3 && live.more === '+3' && live.small, JSON.stringify(live));
+      await shot('09a-viewed-images');
+      const box = () => js(`(() => { const l = document.querySelector('.lightbox'); if (!l) return null; const i = l.querySelector('.lb-stage img'); return { count: l.querySelector('.lb-nav span').textContent.trim(), name: l.querySelector('.lb-name').textContent, w: i && !i.classList.contains('small') ? i.naturalWidth : 0, inside: l.contains(document.activeElement) }; })()`);
+      const key = (k) => js(`(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true, cancelable: true })); true`);
+      const full = `!!document.querySelector('.lb-stage img:not(.small)') && document.querySelector('.lb-stage img').naturalWidth === 1280`;
+      await js(`[...document.querySelectorAll('.work-row .thumb')].pop().click()`);
+      await waitFor(full, 5000, 'the full-size image');
+      const last = await box();
+      check('clicking a preview opens the full image with its place in the chat', last.count === '6 of 6' && last.name === 'shot-6.png' && last.w === 1280 && last.inside, JSON.stringify(last));
+      await key('ArrowLeft');
+      await key('ArrowLeft');
+      await waitFor(full, 5000, 'the image two back');
+      await shot('09b-image-viewer');
+      const back = await box();
+      check('the arrow keys step through the images', back.count === '4 of 6' && back.name === 'shot-4.png', JSON.stringify(back));
+      await click('.lb-nav .lb-btn[title="Next"]');
+      const next = await box();
+      await key('Escape');
+      await sleep(100);
+      check('the arrow button moves on and Escape closes it', next.count === '5 of 6' && (await box()) === null, JSON.stringify(next));
+      const id = await js('window.__k3.active()');
+      await newSession();
+      await js(`window.__k3.views.delete('${id}')`);
+      await click('.session-item:not(.active)'); // the newest one
+      await waitFor(`!!document.querySelector('.work-row')`, 8000, 'the saved session');
+      const again = await row();
+      check('the previews are still there after the session is loaded again', again && again.n === 3 && again.more === '+3' && again.small, JSON.stringify(again));
+      const copy = await js(`window.k3.invoke('sessions:fork', '${id}').then((f) => window.k3.invoke('sessions:load', f.id)).then((s) => s.viewedImages.length + ':' + s.id)`);
+      const dir = path.join(app.getPath('userData'), 'viewed-images', copy.split(':')[1]);
+      const had = fs.existsSync(dir);
+      await js(`window.k3.invoke('sessions:delete', '${copy.split(':')[1]}')`);
+      check('a copy of the session keeps its images, and deleting it removes them', copy.startsWith('6:') && had && !fs.existsSync(dir), copy);
+      for (let i = 1; i <= 6; i++) fs.rmSync(path.join(project, `shot-${i}.png`), { force: true });
+      await newSession();
+    });
+
     await step('attachments', async () => {
       await newSession();
       await js(`(async () => {
@@ -716,11 +768,57 @@ await step('plan mode', async () => {
       check('a Claude Code session is added, opens and continues', s.lastText === 'Done.' && saved.messages.length === 4, `${s.lastText} ${saved.messages.length}`);
     });
 
-    await step('the update button', async () => {
+    await step('the sub agent switch', async () => {
+      await newSession();
+      const sw = () => js(`document.querySelector('.sub-switch').getAttribute('aria-checked')`);
+      check('sub agents start switched on', (await sw()) === 'true', await sw());
+      await click('.sub-more');
+      await waitFor(`[...document.querySelectorAll('.sub-pop .pop-item')].some((e) => e.textContent.includes('general-purpose')) && document.querySelectorAll('.sub-pop .pop-item').length > 3`, 5000, 'the sub agents and skills');
+      await click('.sub-pop .pop-item', 'general-purpose');
+      const skill = await js(`(() => { const all = [...document.querySelectorAll('.sub-pop .pop-item')]; const el = all[all.length - 1]; el.click(); return el.querySelector('.ellip').textContent; })()`);
+      await waitFor(`(document.querySelector('.sub-count') || {}).textContent === '2'`, 3000, 'the count of picks');
+      await shot('19g-sub-agents');
+      const inView = await js(`(() => { const r = document.querySelector('.sub-pop').getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`);
+      check('the menu fits in the window', inView);
+      await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+      await send('#scenario:video make a video');
+      await waitIdle(30000);
+      let s = await state();
+      const id = await js('window.__k3.active()');
+      const saved = () => store.loadSession(id).subagents;
+      check('switched on, the task is split and the picks are saved with the session', /VIDEO-DONE SPLIT/.test(s.lastText) && saved().on && saved().agents.join() === 'general-purpose' && saved().skills.join() === skill, `${s.lastText} ${JSON.stringify(saved())}`);
+      await click('.sub-switch');
+      await waitFor(`document.querySelector('.sub-switch').getAttribute('aria-checked') === 'false'`, 3000, 'the switch to turn off');
+      await shot('19h-sub-agents-off');
+      await newSession();
+      check('the choice carries over to a new session', (await sw()) === 'false');
+      await send('#scenario:video make a video');
+      await waitIdle(30000);
+      s = await state();
+      check('switched off, one agent does it all', /VIDEO-DONE ALONE/.test(s.lastText) && (await js(`document.querySelectorAll('.tool.subagent').length`)) === 0, s.lastText);
+      await click('.sub-switch');
+      store.setSettings({ subagents: { on: true, agents: [], skills: [] } });
+      await click('.sub-more');
+      for (let i = 0; i < 2; i++) await click('.sub-pop .pop-group button', 'Clear');
+      await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+    });
+
+    await step('the update pop-up', async () => {
+      const text = () => js(`(document.querySelector('.update-pop') || {}).innerText || ''`);
+      win.webContents.send('update:status', { state: 'downloading', version: '9.9.9', percent: 40 });
+      await waitFor(`!!document.querySelector('.update-pop')`, 3000, 'the update pop-up');
+      const early = await text();
+      await shot('19i-update-downloading');
+      await click('.update-pop .btn.primary');
+      await waitFor(`document.querySelector('.update-pop').innerText.includes('Installs when')`, 3000, 'the wait for the download');
       win.webContents.send('update:status', { state: 'ready', version: '9.9.9' });
       await waitFor(`!!document.querySelector('.topbar .update-btn')`, 3000, 'the update button');
-      check('a downloaded update shows an Update button', /Version 9\.9\.9 is ready/.test(await js(`document.querySelector('.update-pill').innerText`)));
-      await shot('19i-update');
+      const ready = await text();
+      check('a new version pops up with an Update button', /9\.9\.9 is available/.test(early) && /40%/.test(early) && /9\.9\.9 is ready/.test(ready), `${early} | ${ready}`.replace(/\s+/g, ' '));
+      await shot('19j-update-ready');
+      await click('.update-pop [title="Later"]');
+      await sleep(100);
+      check('Later puts it away and the top bar button stays', (await text()) === '' && (await js(`!!document.querySelector('.topbar .update-btn')`)));
       win.webContents.send('update:status', { state: 'latest' });
     });
 

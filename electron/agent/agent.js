@@ -17,6 +17,7 @@ const { Browser } = require('./tools/browser');
 const { MemoryTool } = require('./memory');
 const { validateInput, isInside, resolvePath, truncateMiddle } = require('./tools/util');
 const permissions = require('./permissions');
+const { normalizeSubagents, chosen, subagentGuidance, SUBAGENTS_OFF } = require('./subagents');
 
 const SAFE_COMMAND = /^\s*(ls|dir|pwd|echo|cat|type|head|tail|wc|which|where|whoami|date|git (status|diff|log|show|branch|remote -v|rev-parse)|node (-v|--version)|npm (-v|--version|ls)|python3? --version|tree)\b[^;&|><`$]*$/i;
 
@@ -33,6 +34,8 @@ const LOOP_EXEMPT = new Set(['BashOutput', 'TodoWrite']);
 const SANDBOX_TOOLS = new Set(['Read', 'Write', 'Edit', 'MultiEdit', 'LS', 'Glob', 'Grep']);
 // Replies cut off by the output limit, in a row, before the run stops.
 const MAX_CUTOFFS = 5;
+// With subagents on, a plan with at least this many open steps gets one reminder to split it.
+const SPLIT_FROM = 4;
 // Times a Stop hook can send the agent back to work in one run.
 const MAX_STOP_HOOK_CONTINUES = 5;
 // Request-size limits learned from "413 payload too large" answers, per provider, for this app run.
@@ -50,6 +53,7 @@ class Agent {
     this.effort = o.effort || 'high';
     this.permissionMode = o.permissionMode || 'ask';
     this.settings = o.settings || {};
+    this.subagents = normalizeSubagents(o.subagents || this.settings.subagents);
     this.services = o.services || {};
     this.hooks = o.hooks;
     this.session = o.session || { allowed: new Set() };
@@ -130,6 +134,18 @@ class Agent {
     return (this.session.taskNotices || []).some((n) => n.parentId === this.id);
   }
 
+  // Background tasks this agent started that are still working.
+  runningTasks() {
+    return [...this.session.tasks.values()].filter((t) => t.background && t.parentId === this.id && t.status === 'running');
+  }
+
+  // Wait until one of them reports back, the user writes, the run is stopped or the time is up.
+  async waitForTasks(signal, until) {
+    while (this.runningTasks().length && !this.hasTaskNotices() && !this.pendingInjections.length && !(signal && signal.aborted) && Date.now() < until) {
+      await Promise.race([...this.runningTasks().map((t) => t.promise), new Promise((r) => setTimeout(r, 500))]);
+    }
+  }
+
   // Notices of background tasks this agent started that have finished since its last step.
   takeTaskNotices() {
     const q = this.session.taskNotices || [];
@@ -161,6 +177,7 @@ class Agent {
       effort,
       permissionMode: mode,
       settings: this.settings,
+      subagents: this.subagents,
       services: this.services,
       hooks: this.hooks,
       session: this.session,
@@ -256,11 +273,17 @@ class Agent {
   // ---------------------------------------------------------------- tools
   buildTools() {
     const ext = this.services.extensions;
-    const skills = ext ? ext.skills(this.cwd) : [];
+    const everySkill = ext ? ext.skills(this.cwd) : [];
+    // Subagents work with the skills the user picked for them; the main agent keeps all of them.
+    this.pickedSkills = this.subagents.skills.length ? everySkill.filter((s) => this.subagents.skills.includes(s.name)) : [];
+    const skills = this.isSubagent && this.pickedSkills.length ? this.pickedSkills : everySkill;
+    this.agentChoices = ext ? chosen(ext.agents(this.cwd), this.subagents.agents) : [];
     const tools = [fsTools.Read, fsTools.Write, fsTools.Edit, fsTools.MultiEdit, fsTools.NotebookEdit, fsTools.LS, fsTools.Glob, fsTools.Grep, shellTools.Bash, shellTools.BashOutput, shellTools.KillShell, webTools.WebFetch, TodoWrite];
     if (this.depth < (this.settings.maxAgentDepth || 1)) {
-      tools.push(makeTaskTool(ext ? ext.agents(this.cwd) : [], { background: !this.isSubagent }));
-      if (!this.isSubagent) tools.push(TaskOutput, TaskStop, SendMessage);
+      if (this.subagents.on) {
+        tools.push(makeTaskTool(this.agentChoices, { background: !this.isSubagent, skills: this.pickedSkills.length ? this.pickedSkills : everySkill, picked: this.pickedSkills.length > 0 }));
+        if (!this.isSubagent) tools.push(TaskOutput, TaskStop, SendMessage);
+      } else if (!this.isSubagent && this.runningTasks().length) tools.push(TaskOutput, TaskStop); // started before it was turned off
     }
     if (this.services.browser && this.settings.browserTool !== false) tools.push(Browser);
     // Code intelligence, when a language server is installed for this project's languages.
@@ -322,7 +345,12 @@ class Agent {
   }
 
   systemPrompt() {
-    const ext = this.services.extensions;
+    const canDelegate = !!this.findTool('Task');
+    let subagents = null;
+    if (!this.isSubagent && !this.services.sandboxDir) {
+      if (canDelegate) subagents = subagentGuidance({ agents: this.subagents.agents.length ? this.agentChoices : null, skills: this.pickedSkills });
+      else if (!this.subagents.on) subagents = SUBAGENTS_OFF;
+    }
     return buildSystemPrompt({
       cwd: this.cwd,
       model: this.model,
@@ -333,6 +361,9 @@ class Agent {
       isSubagent: this.isSubagent,
       agentDef: this.agentDef,
       skills: this.skills,
+      pickedSkills: this.isSubagent && this.pickedSkills.length > 0,
+      canDelegate,
+      subagents,
       instructions: this.instructionFiles(),
       memory: this.services.memory && !this.isSubagent ? this.services.memory.text(this.cwd) : null,
     }) + (this.appendSystemPrompt && !this.isSubagent ? `\n\n${this.appendSystemPrompt}` : '');
@@ -441,6 +472,12 @@ class Agent {
     this.emit({ type: 'mode_changed', mode, reason: reason || null });
   }
 
+  // The sub agent switch or its picks changed while the agent works: it applies from its next step.
+  setSubagents(v) {
+    this.subagents = normalizeSubagents(v);
+    this.buildTools();
+  }
+
   // Stop one running tool call (the run itself goes on). Returns false if it already finished.
   cancelTool(toolUseId) {
     const c = this.session.toolAborts.get(toolUseId);
@@ -480,8 +517,9 @@ class Agent {
     }
     this.emit({ type: 'tool_start', id: tu.id, name: tu.name, input: clip(tu.input), summary });
     const done = (r) => {
+      const images = this.keepImages(tu, summary, r);
       const output = typeof r.content === 'string' ? r.content : (r.content || []).map((b) => (b.type === 'text' ? b.text : `[${b.type}]`)).join('\n');
-      this.emit({ type: 'tool_end', id: tu.id, name: tu.name, isError: !!r.isError, output: truncateMiddle(output, 6000), display: r.display || null, denied: !!r.denied, cancelled: !!r.cancelled });
+      this.emit({ type: 'tool_end', id: tu.id, name: tu.name, isError: !!r.isError, output: truncateMiddle(output, 6000), display: r.display || null, denied: !!r.denied, cancelled: !!r.cancelled, ...(images.length ? { images } : {}) });
       const result = { type: 'tool_result', toolUseId: tu.id, content: r.content == null || r.content === '' ? '(no output)' : r.content, isError: !!r.isError };
       if (r.cancelled) result.cancelled = true;
       return result;
@@ -601,6 +639,21 @@ class Agent {
       return done(await this.afterTool(tu, r || { content: '(no output)' }));
     } catch (e) {
       return done(await this.afterTool(tu, { isError: true, content: `${tu.name} failed: ${e.message}` }));
+    }
+  }
+
+  // Images in a tool result (a screenshot, a picture file) are kept for the chat, where the app
+  // supports it. Returns what the chat needs to show them.
+  keepImages(tu, summary, r) {
+    if (!this.services.viewedImages || !Array.isArray(r.content)) return [];
+    const blocks = r.content.filter((b) => b && b.type === 'image');
+    if (!blocks.length) return [];
+    try {
+      const page = tu.name === 'Browser' && r.content.map((b) => (b.type === 'text' ? /Screenshot of (.+)/.exec(b.text) : null)).find(Boolean);
+      const file = tu.input && tu.input.file_path;
+      return this.services.viewedImages({ agentId: this.id, toolUseId: tu.id, name: file ? path.basename(String(file)) : page ? page[1] : summary || tu.name }, blocks) || [];
+    } catch {
+      return []; // the agent still sees them
     }
   }
 
@@ -1195,6 +1248,13 @@ class Agent {
             this.messages.push({ role: 'user', content: [...this.takeInjections(), ...this.takeTaskNotices()] });
             continue;
           }
+          // Ultracode: nothing left to do itself while its background subagents work. Wait for them.
+          if (this.autonomous && !this.completed && this.runningTasks().length) {
+            await this.waitForTasks(signal, started + limitMs);
+            if (this.pendingInjections.length || this.hasTaskNotices()) this.messages.push({ role: 'user', content: [...this.takeInjections(), ...this.takeTaskNotices()] });
+            else if (!(signal && signal.aborted) && Date.now() - started < limitMs) this.messages.push({ role: 'user', content: [{ type: 'text', text: '[Ultracode] Your background subagents are no longer running. Check on them with TaskOutput if you need to, and carry on.' }] });
+            continue;
+          }
           // Completion check: the agent said it was done but its own todo list (updated during this
           // run) still has open items. Ask once to finish them or explain why it is stopping.
           if (!this.autonomous && !this.isSubagent && this.todosTouched && !todoChecked && this.permissionMode !== 'plan') {
@@ -1319,19 +1379,36 @@ const TodoWrite = {
     ctx.agent.todosTouched = true;
     ctx.agent.emit({ type: 'todos', todos });
     const c = (s) => todos.filter((t) => t.status === s).length;
-    return { content: `Todo list updated: ${c('completed')} completed, ${c('in_progress')} in progress, ${c('pending')} pending. Keep it current as you work.` };
+    return { content: `Todo list updated: ${c('completed')} completed, ${c('in_progress')} in progress, ${c('pending')} pending. Keep it current as you work.${splitReminder(ctx.agent, todos)}` };
   },
 };
 
-function makeTaskTool(agentDefs, { background = false } = {}) {
+// Models tend to work through a long plan one step at a time. With subagents on, the first plan with
+// several open steps comes back with a reminder to hand the independent ones to them.
+function splitReminder(agent, todos) {
+  const open = todos.filter((t) => t.status !== 'completed').length;
+  if (agent.isSubagent || agent.permissionMode === 'plan' || agent.splitAsked || agent.usedTask || open < SPLIT_FROM || !agent.findTool('Task')) return '';
+  agent.splitAsked = true;
+  return `\n[K3 Labs] This plan has ${open} open steps. Decide now which of them do not depend on each other, and start those together: one Task call per part, all in your next message, each with its own files and everything it needs to know. If something must be settled first, do that, then start them. If every step really depends on the one before, carry on yourself.`;
+}
+
+function makeTaskTool(agentDefs, { background = false, skills = [], picked = false } = {}) {
+  const fallback = agentDefs.some((a) => a.name === 'general-purpose') || !agentDefs.length ? 'general-purpose' : agentDefs[0].name;
   const list = agentDefs.map((a) => `- ${a.name}: ${a.description}`).join('\n');
   const properties = {
     description: { type: 'string', description: 'Three-to-five word summary of the task' },
     prompt: { type: 'string', description: 'Full instructions for the subagent' },
-    subagent_type: { type: 'string', description: 'Which subagent type to use (default general-purpose)' },
+    subagent_type: { type: 'string', description: `Which subagent type to use (default ${fallback})` },
     model: { type: 'string', description: "Optional model for this subagent: a model id, or a short name such as sonnet, opus or haiku where the provider has one. Default: the subagent type's model, else yours." },
     isolation: { type: 'string', enum: ['worktree'], description: 'worktree: run it in its own git worktree (a separate checkout of the last commit on a new branch), so its edits cannot clash with yours or other subagents\'. Your uncommitted changes are not in it. If it changes nothing the worktree is removed; otherwise you get its path and branch to review and merge.' },
   };
+  if (skills.length) {
+    properties.skills = {
+      type: 'array',
+      items: { type: 'string', ...(picked ? { enum: skills.map((s) => s.name) } : {}) },
+      description: `Skills loaded for the subagent before it starts, by name: ${picked ? 'the user picked these for subagents, so name every one that fits its part' : 'any that fit its part'}.`,
+    };
+  }
   if (background) {
     properties.run_in_background = {
       type: 'boolean',
@@ -1354,8 +1431,14 @@ function makeTaskTool(agentDefs, { background = false } = {}) {
     async run(input, ctx) {
       const parent = ctx.agent;
       const ext = parent.services.extensions;
-      const def = (ext && ext.findAgent(input.subagent_type || 'general-purpose', parent.cwd)) || null;
+      if (!parent.subagents.on) return { isError: true, content: 'The user turned subagents off. Do this part yourself.' };
+      const def = (ext && ext.findAgent(input.subagent_type || fallback, parent.cwd)) || null;
       if (input.subagent_type && !def) return { isError: true, content: `Unknown subagent type "${input.subagent_type}".` };
+      const allowed = parent.agentChoices || [];
+      if (def && allowed.length && !allowed.some((a) => a.name === def.name)) return { isError: true, content: `The user did not pick the subagent "${def.name}" for this session. Use one of: ${allowed.map((a) => a.name).join(', ')}.` };
+      const { loaded, error: skillError } = loadTaskSkills(parent, input.skills);
+      if (skillError) return { isError: true, content: skillError };
+      parent.usedTask = true;
       const { child, notes, effort } = parent.spawnChild(def, input);
       const type = (def && def.name) || 'general-purpose';
       const id = `task-${++taskSeq}`;
@@ -1374,16 +1457,17 @@ function makeTaskTool(agentDefs, { background = false } = {}) {
       const rec = { id, description: input.description, type, agent: child, parentId: parent.id, background: !!(background && input.run_in_background), waiters: [], toolUseId: ctx.toolUseId, worktree };
       parent.session.tasks.set(id, rec);
       for (const n of notes) parent.emit({ type: 'notice', level: 'info', text: `Subagent "${input.description}": ${n}.` });
-      parent.emit({ type: 'subagent_start', toolUseId: ctx.toolUseId, childId: child.id, description: input.description, subagentType: type, model: child.model, effort, mode: child.permissionMode, background: rec.background, taskId: id, worktree: worktree && worktree.branch });
+      parent.emit({ type: 'subagent_start', toolUseId: ctx.toolUseId, childId: child.id, description: input.description, subagentType: type, model: child.model, effort, mode: child.permissionMode, background: rec.background, taskId: id, worktree: worktree && worktree.branch, skills: loaded.map((s) => s.name) });
+      const brief = [...loaded.map((s) => ({ type: 'text', text: skillText(s) })), { type: 'text', text: input.prompt }];
       const noteText = notes.length ? `\nNote: ${notes.join('; ')}.` : '';
       if (rec.background) {
-        parent.runTask(rec, [{ type: 'text', text: input.prompt }]);
+        parent.runTask(rec, brief);
         return { content: `Started background task ${id} (${type}, ${child.model}). Keep working; you will be told when it finishes. Read its output with TaskOutput, message it with SendMessage, stop it with TaskStop.${noteText}` };
       }
       // In the foreground the call waits for the subagent; stopping the call stops it.
       const onAbort = () => rec.ac && rec.ac.abort();
       if (ctx.signal) ctx.signal.addEventListener('abort', onAbort, { once: true });
-      await parent.runTask(rec, [{ type: 'text', text: input.prompt }]);
+      await parent.runTask(rec, brief);
       if (ctx.signal) ctx.signal.removeEventListener('abort', onAbort);
       parent.addUsage(child.totalUsage);
       if (rec.status === 'failed') return { isError: true, content: `Subagent failed: ${rec.error}` };
@@ -1392,6 +1476,25 @@ function makeTaskTool(agentDefs, { background = false } = {}) {
     },
   };
 }
+
+// The skills named in a Task call. Only picked ones when the user picked some, and never one a
+// permission rule denies.
+function loadTaskSkills(parent, wanted) {
+  const loaded = [];
+  const ext = parent.services.extensions;
+  for (const n of Array.isArray(wanted) ? wanted : []) {
+    const s = ext && ext.findSkill(n, parent.cwd);
+    if (!s) return { loaded, error: `No skill named "${n}".` };
+    if (parent.pickedSkills.length && !parent.pickedSkills.some((p) => p.name === s.name)) return { loaded, error: `The user did not pick the skill "${s.name}" for subagents. Use: ${parent.pickedSkills.map((p) => p.name).join(', ')}.` };
+    const rule = permissions.evaluate({ toolName: 'Skill', input: { skill: s.name }, rules: parent.rules, cwd: parent.cwd, home: parent.home, resolve: resolvePath }).decision;
+    if (rule === 'deny') return { loaded, error: `A permission rule blocks the skill "${s.name}".` };
+    if (rule === 'ask') return { loaded, error: `The skill "${s.name}" needs the user's approval first: leave it out here and tell the subagent to load it with the Skill tool.` };
+    if (!loaded.some((x) => x.name === s.name)) loaded.push(s);
+  }
+  return { loaded };
+}
+
+const skillText = (s) => `<skill name="${s.name}">\nBase directory for this skill: ${s.dir}\n(Files referenced by this skill are relative to that directory.)\n\n${s.body.trim()}\n</skill>`;
 
 function findTask(ctx, id) {
   const tasks = ctx.agent.session.tasks;
@@ -1528,8 +1631,10 @@ const SkillTool = {
     const ext = ctx.services.extensions;
     const s = ext && ext.findSkill(input.skill, ctx.cwd);
     if (!s) return { isError: true, content: `No skill named "${input.skill}".` };
+    const picked = ctx.agent.isSubagent && ctx.agent.pickedSkills;
+    if (picked && picked.length && !picked.some((p) => p.name === s.name)) return { isError: true, content: `The user picked which skills subagents use, and "${s.name}" is not one of them. Use: ${picked.map((p) => p.name).join(', ')}.` };
     ctx.agent.emit({ type: 'skill_loaded', name: s.name });
-    return { content: `<skill name="${s.name}">\nBase directory for this skill: ${s.dir}\n(Files referenced by this skill are relative to that directory.)\n\n${s.body.trim()}\n</skill>${input.args ? `\n\nArguments: ${input.args}` : ''}` };
+    return { content: `${skillText(s)}${input.args ? `\n\nArguments: ${input.args}` : ''}` };
   },
 };
 
@@ -1656,6 +1761,10 @@ const TaskComplete = {
     const open = ctx.agent.todos.filter((t) => t.status !== 'completed');
     if (open.length) {
       return { isError: true, content: `These todo items are not completed:\n${open.map((t) => `- [${t.status}] ${t.content}`).join('\n')}\nFinish them (or update the list if they are no longer needed) before calling TaskComplete.` };
+    }
+    const busy = ctx.agent.runningTasks();
+    if (busy.length) {
+      return { isError: true, content: `These subagents are still working:\n${busy.map((t) => `- ${t.id}: ${t.description}`).join('\n')}\nWait for their reports (TaskOutput) and check their work, or stop them with TaskStop, before calling TaskComplete.` };
     }
     ctx.agent.completed = { summary: input.summary };
     ctx.agent.emit({ type: 'task_complete', summary: input.summary });

@@ -203,7 +203,7 @@ function buildSystemPrompt(o) {
     '- When several tool calls are independent (reading several files, several searches), make them in the same response so they run in parallel.',
     '- For multi-step work, track the steps with TodoWrite before you start and keep the list current: the user follows it on screen.',
     '- When a request leaves open a choice that is really the user\'s and changes the result, ask with AskUser (if you have it) instead of guessing or writing the question as text.',
-    '- Use the Task tool to hand broad searches or independent sub-tasks to subagents; launch several in one message to run them in parallel.',
+    ...(o.canDelegate ? ['- Use the Task tool to hand broad searches or independent sub-tasks to subagents; launch several in one message to run them in parallel.'] : []),
     '- Verify your work when you can: run the tests, the build, or the program.',
     '- Be careful with destructive or irreversible commands (deleting files, force-pushing, dropping data); do them only when the user clearly asked.',
     '- Never invent file contents, command output or test results. If something failed, say so.',
@@ -220,8 +220,12 @@ function buildSystemPrompt(o) {
 
   if (!o.isSubagent || o.includeEffort) lines.push('', '# Effort', o.effortGuidance);
 
+  if (o.subagents) lines.push('', '# Subagents', o.subagents);
+
   if (o.skills && o.skills.length) {
-    lines.push('', '# Skills', 'Skills are packaged instructions for specific kinds of task. When a task matches a skill, call the Skill tool with its name before starting, then follow it.');
+    lines.push('', '# Skills', o.pickedSkills
+      ? 'The user picked these skills for your work. Before you start, load the ones that fit your task with the Skill tool (unless they are already in your first message), then follow them.'
+      : 'Skills are packaged instructions for specific kinds of task. When a task matches a skill, call the Skill tool with its name before starting, then follow it.');
     for (const s of o.skills) lines.push(`- ${s.name}: ${s.description || '(no description)'}`);
   }
 

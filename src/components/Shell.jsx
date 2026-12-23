@@ -16,7 +16,7 @@ function when(ts) {
   return `${Math.floor(d / 86400000)}d`;
 }
 
-export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onFork, onSettings, onPlugins, onTeam, onCollapse, collapsed, update, onInstallUpdate }) {
+export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, onNew, onDelete, onRename, onFork, onSettings, onPlugins, onTeam, onCollapse, collapsed }) {
   const [q, setQ] = useState('');
   const [editing, setEditing] = useState(null);
   const groups = useMemo(() => {
@@ -113,17 +113,6 @@ export function Sidebar({ sessions, activeId, runningIds, ultraIds, onSelect, on
           </div>
         ))}
       </div>
-      {update && (update.state === 'ready' || update.state === 'downloading') && (
-        <div className={`update-pill ${update.state}`}>
-          <Rocket size={14} />
-          <span className="grow">{update.state === 'ready' ? `Version ${update.version} is ready` : `Downloading ${update.version || 'update'}… ${update.percent || 0}%`}</span>
-          {update.state === 'ready' && (
-            <button className="btn small primary" onClick={onInstallUpdate} title="K3 Labs closes, installs it and opens again">
-              Update now
-            </button>
-          )}
-        </div>
-      )}
       <div className="side-foot">
         <button onClick={onPlugins} title="Skills, plugins and MCP servers">
           <Puzzle size={15} /> Extensions

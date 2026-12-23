@@ -25,6 +25,7 @@ Options:
   -c, --continue                Continue the latest session in this folder
   --no-save                     Do not save the session (it is listed in the app otherwise)
   --no-mcp                      Do not start MCP servers
+  --no-subagents                Do all the work in one agent
   --base-url <url>              Override the provider's API address
   -h, --help                    Show this help
 
@@ -97,6 +98,9 @@ function parse(argv) {
         break;
       case '--no-save':
         o.save = false;
+        break;
+      case '--no-subagents':
+        o.subagents = false;
         break;
       case '--no-mcp':
         o.mcp = false;
