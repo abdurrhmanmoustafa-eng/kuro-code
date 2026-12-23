@@ -92,7 +92,7 @@ struct PCError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Talks to K3 Labs on the PC over HTTPS, trusting only its pinned certificate.
+/// Talks to Kuro Code on the PC over HTTPS, trusting only its pinned certificate.
 final class PCClient: NSObject, URLSessionDelegate {
     let fingerprint: String
     let port: Int

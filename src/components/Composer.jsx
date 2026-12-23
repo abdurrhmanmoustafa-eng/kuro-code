@@ -21,7 +21,7 @@ function ContextRing({ used, total }) {
   const c = 2 * Math.PI * r;
   const color = pct > 0.8 ? 'var(--warn)' : 'var(--text-2)';
   return (
-    <span className="ctx-meter" title={`Context: ${used.toLocaleString()} of ${total.toLocaleString()} tokens. K3 Labs summarizes older messages automatically when it fills up.`}>
+    <span className="ctx-meter" title={`Context: ${used.toLocaleString()} of ${total.toLocaleString()} tokens. Kuro Code summarizes older messages automatically when it fills up.`}>
       <svg width="16" height="16" viewBox="0 0 18 18">
         <circle cx="9" cy="9" r={r} stroke="var(--line-3)" strokeWidth="2" fill="none" />
         <circle cx="9" cy="9" r={r} stroke={color} strokeWidth="2" fill="none" strokeDasharray={`${c * pct} ${c}`} transform="rotate(-90 9 9)" strokeLinecap="round" />
@@ -150,7 +150,7 @@ export default function Composer(props) {
             <div className={`orb ${voice.state === 'speaking' ? 'speaking' : voice.state === 'transcribing' || running ? 'busy' : ''}`} style={{ transform: voice.state === 'listening' ? `scale(${1 + voice.level * 0.6})` : undefined }} />
             <div className="vd-text">
               <div className="vd-state">
-                {voice.state === 'listening' ? 'Listening' : voice.state === 'transcribing' ? 'Transcribing' : voice.state === 'speaking' ? 'Speaking' : running ? 'K3 Labs is working' : 'Voice mode'}
+                {voice.state === 'listening' ? 'Listening' : voice.state === 'transcribing' ? 'Transcribing' : voice.state === 'speaking' ? 'Speaking' : running ? 'Kuro Code is working' : 'Voice mode'}
               </div>
               <div className="vd-sub">{voice.state === 'listening' ? 'Talk naturally. It sends when you pause.' : voice.state === 'speaking' ? 'Skip to talk again.' : 'Hands-free conversation is on.'}</div>
             </div>
@@ -199,7 +199,7 @@ export default function Composer(props) {
             ref={ta}
             rows={1}
             value={text}
-            placeholder={doing === 'Waiting for your answer' ? 'Pick an answer above, or type one here…' : running ? 'Steer K3 Labs while it works…' : ultra ? 'Describe the big task. Ultracode plans it, builds it and checks it…' : 'Ask anything. / for commands and skills'}
+            placeholder={doing === 'Waiting for your answer' ? 'Pick an answer above, or type one here…' : running ? 'Steer Kuro Code while it works…' : ultra ? 'Describe the big task. Ultracode plans it, builds it and checks it…' : 'Ask anything. / for commands and skills'}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}

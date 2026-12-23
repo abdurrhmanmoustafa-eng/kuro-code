@@ -53,7 +53,7 @@ export default function QuestionPopup({ item, onRespond, mobile }) {
   };
 
   return (
-    <div className="dock-card q-pop fade-in" role="dialog" aria-label="K3 Labs has a question" ref={box} onKeyDown={onKeyDown}>
+    <div className="dock-card q-pop fade-in" role="dialog" aria-label="Kuro Code has a question" ref={box} onKeyDown={onKeyDown}>
       <div className="dock-head">
         <MessageCircleQuestion size={15} />
         {qs.length > 1 ? (
@@ -65,9 +65,9 @@ export default function QuestionPopup({ item, onRespond, mobile }) {
             ))}
           </div>
         ) : (
-          <span className="grow">{q.header || 'K3 Labs has a question'}</span>
+          <span className="grow">{q.header || 'Kuro Code has a question'}</span>
         )}
-        <button className="btn small ghost" onClick={() => onRespond(item.requestId, null)} title="Let K3 Labs decide">
+        <button className="btn small ghost" onClick={() => onRespond(item.requestId, null)} title="Let Kuro Code decide">
           Skip
         </button>
       </div>

@@ -120,7 +120,7 @@ class TeamClient {
     if (r.ok && /octet-stream/.test(r.headers.get('content-type'))) return { ok: true, status: r.status, file: Buffer.from(await r.arrayBuffer()) };
     const data = await r.json().catch(() => null);
     if (r.ok && data) return { ok: true, status: r.status, data };
-    return { ok: false, status: r.status, error: (data && data.error) || `${address} did not answer like a K3 Labs workspace (${r.status}).` };
+    return { ok: false, status: r.status, error: (data && data.error) || `${address} did not answer like a Kuro Code workspace (${r.status}).` };
   }
 
   // Sign in or join. The password goes straight to the server and is not kept.

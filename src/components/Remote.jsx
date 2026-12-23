@@ -301,7 +301,7 @@ export function PhoneSettings({ settings, toast }) {
   return (
     <div>
       <h2>Phone</h2>
-      <p className="desc">Use K3 Labs from the K3 Labs iPhone app: start sessions in any project on this PC, watch the agent work, approve its steps, and get a notification when it finishes or needs you. The phone talks to this PC directly over your network, encrypted.</p>
+      <p className="desc">Use Kuro Code from the Kuro Code iPhone app: start sessions in any project on this PC, watch the agent work, approve its steps, and get a notification when it finishes or needs you. The phone talks to this PC directly over your network, encrypted.</p>
       <div className="card">
         <div className="card-head">
           <Smartphone size={16} />
@@ -318,7 +318,7 @@ export function PhoneSettings({ settings, toast }) {
                   On, at {info.addresses.length ? info.addresses.map((a) => `${a}:${info.port}`).join(', ') : `port ${info.port}`}
                 </>
               ) : (
-                'Off. Nothing on the network can reach K3 Labs.'
+                'Off. Nothing on the network can reach Kuro Code.'
               )}
             </div>
           </div>
@@ -334,7 +334,7 @@ export function PhoneSettings({ settings, toast }) {
               <div className="grow">
                 <div className="card-title">Scan this with your iPhone</div>
                 <ol className="pair-steps">
-                  <li>Open the K3 Labs app on your iPhone and tap Scan the QR code. The iPhone Camera app works too.</li>
+                  <li>Open the Kuro Code app on your iPhone and tap Scan the QR code. The iPhone Camera app works too.</li>
                   <li>Your phone and this PC need to be on the same Wi-Fi, or both on Tailscale.</li>
                 </ol>
                 <div className="tiny">
@@ -400,7 +400,7 @@ export function PhoneSettings({ settings, toast }) {
           </button>
         </div>
         <div className="help">
-          The first time you turn this on, Windows may ask whether K3 Labs can use the network. Allow it on private networks. Away from home? Install Tailscale on this PC and on your iPhone; the app tries the Tailscale address by itself.
+          The first time you turn this on, Windows may ask whether Kuro Code can use the network. Allow it on private networks. Away from home? Install Tailscale on this PC and on your iPhone; the app tries the Tailscale address by itself.
         </div>
       </div>
       {info && info.fingerprint && (

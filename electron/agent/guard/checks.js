@@ -38,7 +38,7 @@ const WORK = /\b(implement|refactor|debug|design|architect|analy[sz]e|optimi[sz]
 
 // Is the newest message a fresh request from a person that clearly needs a real answer?
 function isComplex(req) {
-  if (req.effort === 'light') return false; // K3 Labs' own quick calls (titles, side questions)
+  if (req.effort === 'light') return false; // Kuro Code's own quick calls (titles, side questions)
   const last = (req.messages || [])[(req.messages || []).length - 1];
   if (!last || last.role !== 'user' || !Array.isArray(last.content) || last.content.some((b) => b.type === 'tool_result')) return false;
   const text = textOf(last.content);

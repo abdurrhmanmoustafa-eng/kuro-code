@@ -76,7 +76,7 @@ final class AppModel {
 
     func pair(text: String) {
         guard let link = PairLink(text) else {
-            message = "That isn't a K3 Labs pairing link. On your PC: Settings › Phone › Pair a phone › Copy pairing link."
+            message = "That isn't a Kuro Code pairing link. On your PC: Settings › Phone › Pair a phone › Copy pairing link."
             return
         }
         Task { await pair(link) }
@@ -94,7 +94,7 @@ final class AppModel {
         let api = PCClient(fingerprint: link.fingerprint, port: link.port)
         status = "Looking for \(link.name)…"
         var found: String?
-        // The first time, iPhone asks whether K3 Labs may use the local network; keep trying while it does.
+        // The first time, iPhone asks whether Kuro Code may use the local network; keep trying while it does.
         for attempt in 0..<8 {
             found = await api.reachable(link.hosts)
             if found != nil { break }
@@ -102,7 +102,7 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
         }
         guard let host = found else {
-            message = "Couldn't reach \(link.name). Check that this phone is on the same Wi‑Fi as the PC (or both are on Tailscale), that phone access is on in K3 Labs, and that Windows Firewall lets K3 Labs use private networks."
+            message = "Couldn't reach \(link.name). Check that this phone is on the same Wi‑Fi as the PC (or both are on Tailscale), that phone access is on in Kuro Code, and that Windows Firewall lets Kuro Code use private networks."
             return
         }
         status = "Pairing with \(link.name)…"

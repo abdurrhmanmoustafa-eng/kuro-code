@@ -37,7 +37,7 @@ function detectShell(pref = 'auto') {
   return cachedShell;
 }
 
-// Secrets in K3 Labs' own environment (provider API keys, tokens, passwords) are kept out of the
+// Secrets in Kuro Code's own environment (provider API keys, tokens, passwords) are kept out of the
 // commands the agent runs, so a command cannot print or send them. settings.shellEnvPassthrough
 // lists names to let through anyway (for example NPM_TOKEN for a publish script).
 const SECRET_ENV = /(^|_)(API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE_?KEY|ACCESS_?KEY|CREDENTIALS?|AUTH)($|_)|^(AWS_SESSION_TOKEN|AZURE_CLIENT_SECRET|GOOGLE_APPLICATION_CREDENTIALS|DATABASE_URL)$/i;

@@ -98,7 +98,7 @@ class Telemetry {
     this.schedule();
   }
 
-  // ---- what K3 Labs records ----
+  // ---- what Kuro Code records ----
   sessionStart(ctx) {
     this.add('k3.session.count', 1, { 'session.kind': ctx.kind || 'interactive' }, '1', 'Sessions started');
   }

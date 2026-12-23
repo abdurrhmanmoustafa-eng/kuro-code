@@ -2,7 +2,7 @@
 // Anthropic Messages API adapter (official SDK).
 const Anthropic = require('@anthropic-ai/sdk');
 
-// K3 Labs effort level -> Messages API `output_config.effort`.
+// Kuro Code effort level -> Messages API `output_config.effort`.
 const EFFORT_MAP = { light: 'low', medium: 'medium', high: 'high', max: 'max', ultracode: 'max' };
 
 // Models that take adaptive thinking + the effort parameter.

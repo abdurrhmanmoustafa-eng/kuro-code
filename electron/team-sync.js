@@ -1,5 +1,5 @@
 'use strict';
-// Keeps K3 Labs sessions the same for everyone in a shared workspace. Each app compares its own
+// Keeps Kuro Code sessions the same for everyone in a shared workspace. Each app compares its own
 // sessions with the server's list and sends or fetches what differs, so it also catches up after
 // being offline. What belongs to one computer is never taken from someone else: the project folder,
 // the permission mode, and the choice of provider and model.

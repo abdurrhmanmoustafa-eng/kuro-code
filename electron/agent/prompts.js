@@ -73,7 +73,7 @@ function expandImports(text, fromFile, home, seen, depth, out) {
 
 /**
  * Instruction files, lowest priority first (later ones win where they disagree):
- *   K3 Labs user file (~/.k3labs/K3.md), ~/.claude/CLAUDE.md (with Claude compatibility on),
+ *   Kuro Code user file (~/.k3labs/K3.md), ~/.claude/CLAUDE.md (with Claude compatibility on),
  *   then each folder from the repository root down to the project: K3.md, CLAUDE.md, AGENTS.md,
  *   .k3labs/K3.md, .claude/CLAUDE.md, and the personal K3.local.md / CLAUDE.local.md.
  * Files can import others with @path. Folders below the project are loaded when the agent first
@@ -176,13 +176,13 @@ function buildSystemPrompt(o) {
   const lines = [];
   if (o.isSubagent) {
     lines.push(
-      `You are a subagent launched by K3 Labs, an AI coding agent, to handle one task on its behalf. You work autonomously and cannot ask the user questions.`,
+      `You are a subagent launched by Kuro Code, an AI coding agent, to handle one task on its behalf. You work autonomously and cannot ask the user questions.`,
       `When you finish, reply with a concise, complete report: what you found or changed, with file paths and key details. That report is all the parent agent will see.`,
     );
     if (o.agentDef && o.agentDef.prompt) lines.push('', o.agentDef.prompt.trim());
   } else {
     lines.push(
-      `You are K3 Labs, an AI coding agent that runs on the user's computer inside the K3 Labs desktop app. You help with software engineering: writing and editing code, fixing bugs, refactoring, explaining code, running commands and builds, and anything else the user asks for.`,
+      `You are Kuro Code, an AI coding agent that runs on the user's computer inside the Kuro Code desktop app. You help with software engineering: writing and editing code, fixing bugs, refactoring, explaining code, running commands and builds, and anything else the user asks for.`,
     );
   }
 

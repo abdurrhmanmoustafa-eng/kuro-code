@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// The K3 Labs interface, served by the PC. The page's bridge script (electron/remote-bridge.js)
+/// The Kuro Code interface, served by the PC. The page's bridge script (electron/remote-bridge.js)
 /// gives it the same window.k3 the desktop has, over HTTPS; this view adds the native pieces.
 struct WebShell: UIViewRepresentable {
     let pairing: Pairing

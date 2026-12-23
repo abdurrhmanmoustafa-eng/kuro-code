@@ -30,7 +30,7 @@ const WebFetch = {
     const onAbort = () => ac.abort();
     if (ctx.signal) ctx.signal.addEventListener('abort', onAbort, { once: true });
     try {
-      const res = await fetch(url, { signal: ac.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (K3 Labs AI coding agent)', Accept: 'text/html,application/json,text/plain,*/*' } });
+      const res = await fetch(url, { signal: ac.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Kuro Code AI coding agent)', Accept: 'text/html,application/json,text/plain,*/*' } });
       const type = res.headers.get('content-type') || '';
       let body = await res.text();
       if (/html/i.test(type)) {

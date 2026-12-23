@@ -22,6 +22,7 @@ const { killAllBackground, detectShell, listBackground, killBackground } = requi
 const { BrowserController } = require('./browser');
 const { EFFORTS, ORDER } = require('./agent/effort');
 const { normalizeSubagents } = require('./agent/subagents');
+const { userDataDir } = require('./app-dirs');
 const updater = require('./updater');
 const { Checkpoints } = require('./checkpoints');
 const { ViewedImages } = require('./viewed-images');
@@ -35,7 +36,7 @@ const { ModelGuard } = require('./agent/guard');
 const { TeamClient } = require('./team');
 const gitTools = require('./agent/git');
 
-if (process.env.K3_USER_DATA) app.setPath('userData', process.env.K3_USER_DATA);
+app.setPath('userData', process.env.K3_USER_DATA || userDataDir(app.getPath('appData')));
 const SELFTEST = !!process.env.K3_SELFTEST;
 
 if (!SELFTEST && !process.env.K3_PHONE_TEST && !app.requestSingleInstanceLock()) app.quit();
@@ -139,7 +140,7 @@ function readPermissionLog(limit = 300) {
     return permHistory.slice(-limit);
   }
 }
-// "Always allow in this project" rules live in K3 Labs' settings, not in the project's files, so
+// "Always allow in this project" rules live in Kuro Code's settings, not in the project's files, so
 // a cloned repository can never grant itself permissions.
 function saveProjectRule(cwd, rule) {
   const settings = store.getSettings();
@@ -173,10 +174,10 @@ function agentSecurityServices(s, cwd) {
 }
 let quitting = false;
 const RESUME_TEXT =
-  '[K3 Labs] The previous run in this session was interrupted (K3 Labs closed or stopped while you were working). Continue the task from where it stopped. The last step may not have finished: check the current state of the files and commands before you carry on.';
+  '[Kuro Code] The previous run in this session was interrupted (Kuro Code closed or stopped while you were working). Continue the task from where it stopped. The last step may not have finished: check the current state of the files and commands before you carry on.';
 const pending = new Map(); // requestId -> { resolve, sessionId, kind }
 
-// What a session keeps between its runs while K3 Labs is open: "always allow" choices and rules,
+// What a session keeps between its runs while Kuro Code is open: "always allow" choices and rules,
 // subagent tasks (background ones keep running after a turn ends), file locks and instruction files
 // already shown to the agent.
 const runtimes = new Map();
@@ -441,7 +442,7 @@ function startRun(s, blocks, opts = {}) {
       pending.set(requestId, { resolve, sessionId: s.id, kind, event, background: isBackgroundAgent(s.id, req.agentId) });
       send('agent:event', { sessionId: s.id, ...event });
       if (win && !win.isFocused() && Notification.isSupported()) {
-        new Notification({ title: 'K3 Labs needs you', body: kind === 'approval' ? `Approve ${req.toolName}?` : req.questions[0].question }).show();
+        new Notification({ title: 'Kuro Code needs you', body: kind === 'approval' ? `Approve ${req.toolName}?` : req.questions[0].question }).show();
       }
     });
   const agent = new Agent({
@@ -462,7 +463,7 @@ function startRun(s, blocks, opts = {}) {
     lastContextTokens: s.contextTokens,
   });
   const blocker = powerSaveBlocker.start('prevent-app-suspension');
-  if (noTools && !opts.taskWake) send('agent:event', { sessionId: s.id, type: 'notice', level: 'warn', text: `In its last check (Settings → Providers → Test), ${s.model} did not call tools${caps.toolsNote ? `: ${caps.toolsNote}` : '.'} K3 Labs needs tool calling to read files, edit and run commands, so pick another model if it only replies in text.` });
+  if (noTools && !opts.taskWake) send('agent:event', { sessionId: s.id, type: 'notice', level: 'warn', text: `In its last check (Settings → Providers → Test), ${s.model} did not call tools${caps.toolsNote ? `: ${caps.toolsNote}` : '.'} Kuro Code needs tool calling to read files, edit and run commands, so pick another model if it only replies in text.` });
   const run = { agent, ac, blocker, session: s, persist };
   runs.set(s.id, run);
   // Saved as running until the run ends, so a crash or a quit mid-run can be offered for resuming.
@@ -487,7 +488,7 @@ function startRun(s, blocks, opts = {}) {
     } finally {
       clearTimeout(saveTimer);
       s.usage = { input: (s.usage?.input || 0) + agent.totalUsage.input, output: (s.usage?.output || 0) + agent.totalUsage.output };
-      // Quitting K3 Labs mid-run leaves it marked as interrupted, to resume next time.
+      // Quitting Kuro Code mid-run leaves it marked as interrupted, to resume next time.
       if (!quitting) s.runState = null;
       persist();
       ended = true;
@@ -505,7 +506,7 @@ function startRun(s, blocks, opts = {}) {
     if (!quitting) team.sync.end(s.id);
     telemetry.agentEvent({ type: 'run_end', stopReason: outcome.stopReason, elapsed: Date.now() - started }, { sessionId: s.id, model: s.model });
     if (win && !win.isFocused() && Notification.isSupported() && outcome.stopReason !== 'aborted') {
-      new Notification({ title: outcome.stopReason === 'error' ? 'K3 Labs hit an error' : 'K3 Labs finished', body: s.title }).show();
+      new Notification({ title: outcome.stopReason === 'error' ? 'Kuro Code hit an error' : 'Kuro Code finished', body: s.title }).show();
     }
     // messages typed while the agent was finishing start a new run, with any task notices
     if ((agent.pendingInjections.length || agent.hasTaskNotices()) && outcome.stopReason !== 'aborted') {
@@ -761,7 +762,7 @@ function registerRemote(h) {
 
 // --------------------------------------------------------------- IPC
 function registerIpc() {
-  // Only K3 Labs' own window may call these: never a page in the agent's browser, an iframe or
+  // Only Kuro Code's own window may call these: never a page in the agent's browser, an iframe or
   // any other web content. (Paired phones call the same handlers through the phone server.)
   const trustedSender = (e) => {
     const frame = e.senderFrame;
@@ -960,7 +961,7 @@ function registerIpc() {
     if (s) s.running = !!r;
     if (s) s.viewedImages = viewedImages.list(id);
     if (s && r && r.session.subagents) s.subagents = r.session.subagents;
-    // Saved as running but not running now: K3 Labs closed or crashed during the run.
+    // Saved as running but not running now: Kuro Code closed or crashed during the run.
     if (s) s.interrupted = !r && !!(s.runState && s.runState.running);
     // A running session's newest messages are still in memory; the file lags a little behind.
     if (s && r) {
@@ -1089,7 +1090,7 @@ function registerIpc() {
     if (!blocks.length) throw new Error('Nothing to send.');
     team.sync.check(s);
     // Someone else ran this last, on their own computer: the paths in it are theirs.
-    if (s.lastDir && s.projectDir && s.lastDir !== s.projectDir) blocks.unshift({ type: 'text', text: `[K3 Labs] This conversation now continues on another computer. The project folder here is ${s.projectDir}. Earlier paths under ${s.lastDir} mean the same files inside this folder, and their content may differ, so read a file before changing it.` });
+    if (s.lastDir && s.projectDir && s.lastDir !== s.projectDir) blocks.unshift({ type: 'text', text: `[Kuro Code] This conversation now continues on another computer. The project folder here is ${s.projectDir}. Earlier paths under ${s.lastDir} mean the same files inside this folder, and their content may differ, so read a file before changing it.` });
     store.saveSession(s);
     if (existing) echo(s.id, false);
     startRun(s, blocks, { typed: String(req.text || '').trim() });
@@ -1306,7 +1307,7 @@ function registerIpc() {
     t.ac.abort();
     return true;
   });
-  // A run cut off when K3 Labs closed: carry on from where it stopped, or dismiss the offer.
+  // A run cut off when Kuro Code closed: carry on from where it stopped, or dismiss the offer.
   h('agent:resume', (sessionId, opts) => {
     if (runs.has(sessionId)) return { running: true };
     const s = store.loadSession(sessionId);
@@ -1397,7 +1398,7 @@ function registerIpc() {
       { name: 'fork', description: 'Copy this session into a new one to try another direction; this one stays as it is', builtin: true },
       { name: 'btw', description: 'Ask a quick side question; the agent keeps working', argumentHint: '<question>', builtin: true },
       { name: 'init', description: 'Analyze this project and write a K3.md guide for the agent', builtin: true },
-      { name: 'help', description: 'Show what K3 Labs can do', builtin: true },
+      { name: 'help', description: 'Show what Kuro Code can do', builtin: true },
     ];
     const cmds = extensions.commands(cwd).map((c) => ({ name: c.name, description: c.description, argumentHint: c.argumentHint, source: c.source }));
     const skills = extensions.skills(cwd).map((s) => ({ name: s.name, description: s.description, source: `skill · ${s.source}`, skill: true }));
@@ -1585,7 +1586,7 @@ function createWindow() {
     minHeight: 600,
     ...(SELFTEST && !process.env.K3_SELFTEST_SHOW ? { x: -4000, y: -4000, skipTaskbar: true } : {}),
     backgroundColor: themeColors().color,
-    title: 'K3 Labs',
+    title: 'Kuro Code',
     icon: path.join(RESOURCES, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: process.platform === 'darwin' ? true : { ...themeColors(), height: 44 },
@@ -1614,7 +1615,7 @@ function createWindow() {
 function buildMenu() {
   const template = [
     {
-      label: 'K3 Labs',
+      label: 'Kuro Code',
       submenu: [
         { role: 'reload' },
         { role: 'toggleDevTools', accelerator: 'Ctrl+Shift+I' },
@@ -1687,7 +1688,7 @@ app.whenReady().then(async () => {
   if (SELFTEST) require('./selftest').run({ win, store, extensions, mcp, app, browser, checkSchedules });
 });
 
-// Scheduled tasks run while K3 Labs is open. A schedule whose time passed while it was closed runs
+// Scheduled tasks run while Kuro Code is open. A schedule whose time passed while it was closed runs
 // once when it next opens. Each run is a new session in the schedule's project, with the schedule's
 // own permission mode: steps that need approval wait for it like any other session.
 const MODES = ['plan', 'ask', 'acceptEdits', 'auto'];
@@ -1716,11 +1717,11 @@ function runSchedule(sched, reason = 'scheduled') {
   });
   store.saveSession(s);
   telemetry.sessionStart({ kind: 'scheduled' });
-  const head = `[K3 Labs] This is a scheduled task ("${sched.name || 'Scheduled task'}", ${scheduler.describe(sched.cron).toLowerCase()}), started ${reason === 'manual' ? 'by hand from Settings' : 'by its schedule'}. No one may be watching: do the work, then finish with a short report of what you did and found.`;
+  const head = `[Kuro Code] This is a scheduled task ("${sched.name || 'Scheduled task'}", ${scheduler.describe(sched.cron).toLowerCase()}), started ${reason === 'manual' ? 'by hand from Settings' : 'by its schedule'}. No one may be watching: do the work, then finish with a short report of what you did and found.`;
   startRun(s, [{ type: 'text', text: `${head}\n\n${sched.prompt}` }], { typed: sched.prompt });
   scheduleRuns.set(sched.id, s.id);
   send('sessions:changed', { id: s.id, title: s.title });
-  if (Notification.isSupported()) new Notification({ title: 'K3 Labs started a scheduled task', body: sched.name || sched.prompt.slice(0, 80) }).show();
+  if (Notification.isSupported()) new Notification({ title: 'Kuro Code started a scheduled task', body: sched.name || sched.prompt.slice(0, 80) }).show();
   return s.id;
 }
 

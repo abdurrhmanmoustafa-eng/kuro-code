@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-// k3: run K3 Labs' agent from a terminal, a script or CI.  `k3 --help` for the options.
+// k3: run Kuro Code's agent from a terminal, a script or CI.  `k3 --help` for the options.
 const { run, MODES, ENV_KEYS } = require('./headless');
 
-const HELP = `K3 Labs, headless
+const HELP = `Kuro Code, headless
 
 Usage:
   k3 -p "prompt" [options]

@@ -45,7 +45,7 @@ function Form({ initial, projectDir, onDone, onCancel, toast }) {
     try {
       setErr('');
       await api.invoke('schedules:save', f);
-      toast(f.id ? 'Schedule saved.' : 'Schedule added. It runs while K3 Labs is open.');
+      toast(f.id ? 'Schedule saved.' : 'Schedule added. It runs while Kuro Code is open.');
       onDone();
     } catch (e) {
       setErr(errMsg(e));
@@ -83,7 +83,7 @@ function Form({ initial, projectDir, onDone, onCancel, toast }) {
           <input className="input mono" value={f.cron} onChange={(e) => set({ cron: e.target.value })} title="minute hour day month weekday" />
         </div>
         <span className="help">
-          {preview ? (preview.ok ? `${preview.text}. Next: ${when(preview.next)}.` : preview.text) : ' '} Five cron fields in local time: minute hour day month weekday. It runs while K3 Labs is open; a time missed while it was closed runs once when it opens.
+          {preview ? (preview.ok ? `${preview.text}. Next: ${when(preview.next)}.` : preview.text) : ' '} Five cron fields in local time: minute hour day month weekday. It runs while Kuro Code is open; a time missed while it was closed runs once when it opens.
         </span>
       </div>
       <div className="field">
@@ -138,8 +138,8 @@ export default function Schedules({ projectDir, toast, onOpenSession }) {
     <>
       <h2>Scheduled tasks</h2>
       <p className="desc">
-        Prompts that K3 Labs runs on a schedule in a project folder: a morning test run, a weekly dependency check, a nightly summary of new commits. Each run is a new session you can open from the sidebar.
-        They run while K3 Labs is open (it can stay in the background).
+        Prompts that Kuro Code runs on a schedule in a project folder: a morning test run, a weekly dependency check, a nightly summary of new commits. Each run is a new session you can open from the sidebar.
+        They run while Kuro Code is open (it can stay in the background).
       </p>
       {editing ? (
         <Form

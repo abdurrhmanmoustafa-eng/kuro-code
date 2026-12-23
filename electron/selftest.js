@@ -137,8 +137,8 @@ async function run({ win, store, app, browser, checkSchedules }) {
       const tools = s.items.filter((i) => i.kind === 'tool');
       check('agent ran Write/Read/Edit/Bash through the UI', ['Write', 'Read', 'Edit', 'Bash'].every((n) => tools.some((t) => t.name === n && t.status === 'done')), JSON.stringify(tools.map((t) => `${t.name}:${t.status}`)));
       const file = fs.existsSync(path.join(project, 'greet.js')) ? fs.readFileSync(path.join(project, 'greet.js'), 'utf8') : '';
-      check('file was written and edited on disk', file.includes('Welcome to K3 Labs'), file);
-      check('command output reached the model', /Hello, world! Welcome to K3 Labs/.test(s.lastText), s.lastText);
+      check('file was written and edited on disk', file.includes('Welcome to Kuro Code'), file);
+      check('command output reached the model', /Hello, world! Welcome to Kuro Code/.test(s.lastText), s.lastText);
       const folded = await js(`(() => { const b = document.querySelector('.work-toggle'); return b ? b.textContent.replace(/\\s+/g, ' ').trim() : ''; })()`);
       await waitFor(`[...document.querySelectorAll('.session-item .s-title')].some((e) => e.textContent === 'Greeting Module Build')`, 8000, 'the summarized title');
       check('first message becomes a short summarized title', true);
@@ -248,7 +248,7 @@ await step('plan mode', async () => {
     });
 
     await step('resume an interrupted run', async () => {
-      // A session saved mid-run, as if K3 Labs had closed while a command was running.
+      // A session saved mid-run, as if Kuro Code had closed while a command was running.
       const ss = store.newSession({ projectDir: project, title: 'Interrupted run', provider: 'custom', model: 'mock-coder', effort: 'high', permissionMode: 'auto' });
       ss.messages = [
         { role: 'user', content: [{ type: 'text', text: '#scenario:repaired start' }] },
@@ -376,7 +376,7 @@ await step('plan mode', async () => {
       await click('.topbar .icon-btn[title^="Settings"]');
       await click('.modal-nav button', 'Subagents');
       const desc = await js(`document.querySelector('.modal-body .desc').innerText`);
-      check("the Subagents tab names K3 Labs' own agents folder", desc.includes(`${process.env.K3_HOME}\\agents`), desc.slice(0, 300));
+      check("the Subagents tab names Kuro Code's own agents folder", desc.includes(`${process.env.K3_HOME}\\agents`), desc.slice(0, 300));
       await click('.modal-body .btn.primary', 'New subagent');
       const fill = (sel, value) =>
         js(`(() => {
@@ -479,7 +479,7 @@ await step('plan mode', async () => {
       await click('.modal-nav button', 'General');
       await waitFor(`document.querySelectorAll('.lsp-card .lsp-row').length >= 5`, 8000, 'the language server list');
       const names = await js(`[...document.querySelectorAll('.lsp-card .lsp-name')].map((e) => e.textContent).join(',')`);
-      check('Settings → General lists the language servers K3 Labs can use', /typescript/.test(names) && /python/.test(names) && /rust/.test(names), names);
+      check('Settings → General lists the language servers Kuro Code can use', /typescript/.test(names) && /python/.test(names) && /rust/.test(names), names);
       await js(`document.querySelector('.lsp-card').scrollIntoView()`);
       await shot('16m-code-intelligence');
       await click('.modal-close');
@@ -576,7 +576,7 @@ await step('plan mode', async () => {
       await type('/help');
       await sleep(100);
       await click('.send-btn:not(.stop)');
-      await waitFor(`document.body.innerText.includes('K3 Labs quick guide')`, 4000, 'the /help text');
+      await waitFor(`document.body.innerText.includes('Kuro Code quick guide')`, 4000, 'the /help text');
       check('/help shows the guide', true);
     });
 
@@ -755,7 +755,7 @@ await step('plan mode', async () => {
       await click('.modal-nav button', 'Claude Code');
       await waitFor(`!!document.querySelector('#claude-import') && !document.querySelector('#claude-import').disabled`, 4000, 'the import button');
       await click('#claude-import');
-      await waitFor(`/1 in K3 Labs/.test(document.querySelector('.modal-body').innerText)`, 8000, 'the import');
+      await waitFor(`/1 in Kuro Code/.test(document.querySelector('.modal-body').innerText)`, 8000, 'the import');
       await shot('19j-claude-import');
       await click('.modal-close');
       await waitFor(`[...document.querySelectorAll('.s-title')].some((e) => /Tidy the parser/.test(e.textContent))`, 4000, 'the session in the sidebar');
@@ -1428,18 +1428,18 @@ await step('plan mode', async () => {
       await shot('35-workspace-history');
       // Sessions from this app are shared only once their owner says so.
       await click('.tm-tabs button', 'Keys');
-      await waitFor(`/Show what I run in K3 Labs/.test(document.querySelector('.tm-col').innerText)`, 5000, 'the sharing switch');
+      await waitFor(`/Show what I run in Kuro Code/.test(document.querySelector('.tm-col').innerText)`, 5000, 'the sharing switch');
       check('sharing this app\'s sessions is off to begin with', !store.getSettings().team.shareRuns);
       await shot('36-workspace-people');
-      await js(`document.querySelector('[aria-label="Show what I run in K3 Labs in the workspace"]').click(); true`);
-      await waitFor(`!!document.querySelector('[aria-label="Show what I run in K3 Labs in the workspace"].on')`, 3000, 'the switch');
+      await js(`document.querySelector('[aria-label="Show what I run in Kuro Code in the workspace"]').click(); true`);
+      await waitFor(`!!document.querySelector('[aria-label="Show what I run in Kuro Code in the workspace"].on')`, 3000, 'the switch');
       await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
       await waitFor(`!document.querySelector('.tm-modal')`, 3000, 'the workspace to close');
       await newSession();
       await send('#scenario:files SHARED-FROM-APP');
       await waitIdle(40000);
       await click('.btn-team');
-      await waitFor(`[...document.querySelectorAll('.tm-run.done')].some((e) => /SHARED-FROM-APP/.test(e.innerText) || /their own K3 Labs/.test(e.innerText))`, 10000, 'the shared session');
+      await waitFor(`[...document.querySelectorAll('.tm-run.done')].some((e) => /SHARED-FROM-APP/.test(e.innerText) || /their own Kuro Code/.test(e.innerText))`, 10000, 'the shared session');
       check('a session run in the app then shows in the workspace', true);
       await shot('37-workspace-shared-session');
       await js(`window.k3.invoke('team:share', false)`);

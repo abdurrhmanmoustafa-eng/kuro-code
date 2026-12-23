@@ -4,7 +4,7 @@ import { api, errMsg } from '../api.js';
 
 const count = (n) => `${n} session${n === 1 ? '' : 's'}`;
 
-// Settings → Claude Code: copy its sessions into K3 Labs.
+// Settings → Claude Code: copy its sessions into Kuro Code.
 export default function ClaudeImport({ settings, save, toast }) {
   const [st, setSt] = useState(null);
   const load = () => api.invoke('claude:status').then(setSt).catch((e) => toast(errMsg(e), true));
@@ -29,12 +29,12 @@ export default function ClaudeImport({ settings, save, toast }) {
     <>
       <h2>Claude Code sessions</h2>
       <p className="desc">
-        Copies your Claude Code sessions from this computer into the sidebar, under their project folders, so you can read them and carry on in K3 Labs. The originals are only read, never changed.
+        Copies your Claude Code sessions from this computer into the sidebar, under their project folders, so you can read them and carry on in Kuro Code. The originals are only read, never changed.
       </p>
       <div className="card">
         <div className="card-title">{st.found ? `${count(st.found)} found` : 'No Claude Code sessions found on this computer'}</div>
         <div className="card-sub">
-          {st.progress ? `Copying ${Math.min(st.progress.done + 1, st.progress.total)} of ${st.progress.total}…` : `${st.copied} in K3 Labs. ${st.waiting ? `${st.waiting} new or changed.` : 'Nothing new to add.'}`}
+          {st.progress ? `Copying ${Math.min(st.progress.done + 1, st.progress.total)} of ${st.progress.total}…` : `${st.copied} in Kuro Code. ${st.waiting ? `${st.waiting} new or changed.` : 'Nothing new to add.'}`}
         </div>
       </div>
       <button className="btn primary" id="claude-import" onClick={go} disabled={!!st.progress || !st.waiting}>
@@ -42,10 +42,10 @@ export default function ClaudeImport({ settings, save, toast }) {
       </button>
       <div className="field" style={{ marginTop: 24 }}>
         <label>
-          <input type="checkbox" checked={auto} onChange={(e) => save({ claudeSync: e.target.checked })} /> Add new ones each time K3 Labs opens
+          <input type="checkbox" checked={auto} onChange={(e) => save({ claudeSync: e.target.checked })} /> Add new ones each time Kuro Code opens
         </label>
         <span className="help">
-          A session you continue, rename or delete in K3 Labs stays the way you left it. When you continue one, its conversation is sent to the provider you picked in K3 Labs.
+          A session you continue, rename or delete in Kuro Code stays the way you left it. When you continue one, its conversation is sent to the provider you picked in Kuro Code.
         </span>
       </div>
     </>

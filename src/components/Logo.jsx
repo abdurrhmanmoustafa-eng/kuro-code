@@ -1,6 +1,6 @@
 import React from 'react';
 
-// The K3 Labs mark: a closed brush circle. The ring is the space between two offset circles, so it is
+// The Kuro Code mark: a closed brush circle. The ring is the space between two offset circles, so it is
 // heavy toward the lower left and thins to a hairline at the upper right. It has no gap, so it never
 // reads as a loading spinner. scripts/make-icon.js draws the app icon from the same geometry.
 export function ensoPath({ cx = 50, cy = 50, R = 36, r = 24.5, dx = 5, dy = -5 } = {}) {
@@ -25,7 +25,7 @@ export function Wordmark({ size = 18 }) {
     <span className="wordmark">
       <Logo size={size} />
       <span>
-        K3 <span className="wm-sub">Labs</span>
+        Kuro <span className="wm-sub">Code</span>
       </span>
     </span>
   );

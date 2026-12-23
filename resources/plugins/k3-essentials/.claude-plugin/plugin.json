@@ -1,6 +1,6 @@
 {
   "name": "k3-essentials",
   "version": "1.0.0",
-  "description": "Built-in skills, commands and subagents that ship with K3 Labs: code review, test-driven development, frontend polish, /review, /commit, /explain.",
-  "author": "K3 Labs"
+  "description": "Built-in skills, commands and subagents that ship with Kuro Code: code review, test-driven development, frontend polish, /review, /commit, /explain.",
+  "author": "Kuro Code"
 }

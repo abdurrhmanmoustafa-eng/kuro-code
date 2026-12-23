@@ -1,5 +1,5 @@
 'use strict';
-// The K3 Labs agent loop: stream a model turn, run the tools it calls,
+// The Kuro Code agent loop: stream a model turn, run the tools it calls,
 // feed results back, repeat. Also handles permissions, subagents, skills,
 // automatic context compaction and the autonomous Ultracode mode.
 const fs = require('fs');
@@ -45,7 +45,7 @@ const DEFAULT_REQUEST_BYTES = 8 * 1024 * 1024;
 class Agent {
   constructor(o) {
     this.id = o.id || 'main';
-    this.label = o.label || 'K3 Labs';
+    this.label = o.label || 'Kuro Code';
     this.depth = o.depth || 0;
     this.cwd = o.cwd;
     this.cfg = o.cfg; // resolved provider config
@@ -386,14 +386,14 @@ class Agent {
     return true;
   }
 
-  // Permission rules for this project: K3 Labs settings, rules saved for the project, and settings files.
+  // Permission rules for this project: Kuro Code settings, rules saved for the project, and settings files.
   get rules() {
     if (!this._rules) this._rules = permissions.loadRules({ settings: this.settings, cwd: this.cwd, home: this.home, k3Home: this.k3Home });
     const s = this.session.rules;
     return s.length ? { ...this._rules, allow: [...this._rules.allow, ...s] } : this._rules;
   }
 
-  // The user's home folder (for ~/ in rules and credential paths), and K3 Labs' own folder.
+  // The user's home folder (for ~/ in rules and credential paths), and Kuro Code's own folder.
   get home() {
     return this.services.userHome || require('os').homedir();
   }
@@ -403,7 +403,7 @@ class Agent {
   }
 
   /**
-   * Decide whether a tool call runs, asks or is refused. Deny rules, K3 Labs' own data folder,
+   * Decide whether a tool call runs, asks or is refused. Deny rules, Kuro Code's own data folder,
    * ask rules, credentials files and high-risk commands are checked in every mode (Full auto
    * included); the permission mode only decides what no rule covers.
    */
@@ -572,7 +572,7 @@ class Agent {
           preview = null;
         }
         const suggestion = perm.source === 'rule' && perm.forced ? null : permissions.suggestRule(tu.name, tu.input || {});
-        this.fireHook('Notification', { message: `K3 Labs needs your permission to use ${tu.name}`, notification_type: 'permission_prompt' });
+        this.fireHook('Notification', { message: `Kuro Code needs your permission to use ${tu.name}`, notification_type: 'permission_prompt' });
         // Stopping the run (or this call) while the approval is waiting ends the wait.
         decision = await untilAborted(
           this.hooks.requestApproval({
@@ -670,7 +670,7 @@ class Agent {
       const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
       const prev = this.session.fileOwners.get(key);
       if (prev && prev.agentId !== this.id && Date.now() - prev.at < 30 * 60000) {
-        notes.push(`[K3 Labs] ${prev.label} also changed this file ${Math.max(1, Math.round((Date.now() - prev.at) / 1000))}s ago. Re-read it before relying on its content, and do not undo that work.`);
+        notes.push(`[Kuro Code] ${prev.label} also changed this file ${Math.max(1, Math.round((Date.now() - prev.at) / 1000))}s ago. Re-read it before relying on its content, and do not undo that work.`);
       }
       this.session.fileOwners.set(key, { agentId: this.id, label: this.isSubagent ? `The subagent "${this.label}"` : 'The main agent', at: Date.now() });
       // Problems the language server sees in the file now (Claude Code-style feedback after an edit).
@@ -678,7 +678,7 @@ class Agent {
         const items = await this.services.lsp.diagnosticsFor(abs, this.cwd, { wait: this.settings.lspDiagnosticsWait || 3000 });
         if (items) {
           const f = formatDiagnostics(items);
-          if (f.count) notes.push(`[K3 Labs] The language server reports ${f.count} problem${f.count === 1 ? '' : 's'} in this file after your change${f.errors ? '' : ' (warnings only)'}:\n${f.text}`);
+          if (f.count) notes.push(`[Kuro Code] The language server reports ${f.count} problem${f.count === 1 ? '' : 's'} in this file after your change${f.errors ? '' : ' (warnings only)'}:\n${f.text}`);
           this.emit({ type: 'diagnostics', id: tu.id, file: abs, errors: f.errors, warnings: f.count - f.errors });
         }
       }
@@ -710,7 +710,7 @@ class Agent {
       const have = new Set(nextIsUser ? next.content.filter((b) => b && b.type === 'tool_result').map((b) => b.toolUseId) : []);
       const missing = uses.filter((u) => !have.has(u.id));
       if (!missing.length) continue;
-      const add = missing.map((u) => ({ type: 'tool_result', toolUseId: u.id, isError: true, content: `This ${u.name} call did not finish: the session was interrupted (K3 Labs closed or the run was stopped) before it returned. Check whether it had any effect before relying on it.` }));
+      const add = missing.map((u) => ({ type: 'tool_result', toolUseId: u.id, isError: true, content: `This ${u.name} call did not finish: the session was interrupted (Kuro Code closed or the run was stopped) before it returned. Check whether it had any effect before relying on it.` }));
       if (nextIsUser) next.content = [...add, ...next.content];
       else msgs.splice(i + 1, 0, { role: 'user', content: add });
       fixed += missing.length;
@@ -1267,7 +1267,7 @@ class Agent {
                 content: [
                   {
                     type: 'text',
-                    text: `[K3 Labs] You ended your turn, but your todo list still has open items:\n${open.map((t) => `- [${t.status}] ${t.content}`).join('\n')}\nIf they still need doing, do them now and verify the result. If they are no longer needed, update the list with TodoWrite. If you are stopping on purpose (for example to wait for the user), say so in one line and end your turn.`,
+                    text: `[Kuro Code] You ended your turn, but your todo list still has open items:\n${open.map((t) => `- [${t.status}] ${t.content}`).join('\n')}\nIf they still need doing, do them now and verify the result. If they are no longer needed, update the list with TodoWrite. If you are stopping on purpose (for example to wait for the user), say so in one line and end your turn.`,
                   },
                 ],
               });
@@ -1314,7 +1314,7 @@ class Agent {
         const loop = this.checkLoop(toolUses, results);
         if (loop === 'warn') {
           this.emit({ type: 'notice', level: 'warn', text: 'The agent is repeating the same action with the same result. Asking it to change approach.' });
-          content.push({ type: 'text', text: `[K3 Labs] You have made the same tool call(s) ${this.loopState.count} times in a row and got the same result each time. Repeating it will not help: change your approach, or stop and explain the problem to the user.` });
+          content.push({ type: 'text', text: `[Kuro Code] You have made the same tool call(s) ${this.loopState.count} times in a row and got the same result each time. Repeating it will not help: change your approach, or stop and explain the problem to the user.` });
         }
         if (this.pendingInjections.length) content.push(...this.takeInjections());
         content.push(...this.takeTaskNotices());
@@ -1389,7 +1389,7 @@ function splitReminder(agent, todos) {
   const open = todos.filter((t) => t.status !== 'completed').length;
   if (agent.isSubagent || agent.permissionMode === 'plan' || agent.splitAsked || agent.usedTask || open < SPLIT_FROM || !agent.findTool('Task')) return '';
   agent.splitAsked = true;
-  return `\n[K3 Labs] This plan has ${open} open steps. Decide now which of them do not depend on each other, and start those together: one Task call per part, all in your next message, each with its own files and everything it needs to know. If something must be settled first, do that, then start them. If every step really depends on the one before, carry on yourself.`;
+  return `\n[Kuro Code] This plan has ${open} open steps. Decide now which of them do not depend on each other, and start those together: one Task call per part, all in your next message, each with its own files and everything it needs to know. If something must be settled first, do that, then start them. If every step really depends on the one before, carry on yourself.`;
 }
 
 function makeTaskTool(agentDefs, { background = false, skills = [], picked = false } = {}) {
@@ -1534,7 +1534,7 @@ function worktreeText(rec) {
 }
 
 function taskNoticeText(rec) {
-  return `[K3 Labs] <task-notification>\nBackground task ${rec.id} finished.\n${taskStatusText(rec)}\n</task-notification>`;
+  return `[Kuro Code] <task-notification>\nBackground task ${rec.id} finished.\n${taskStatusText(rec)}\n</task-notification>`;
 }
 
 const TaskOutput = {
@@ -1705,7 +1705,7 @@ const AskUser = {
   async run(input, ctx) {
     const questions = readQuestions(input);
     if (!questions.length) return { isError: true, content: 'AskUser needs at least one question: { "questions": [{ "question": "...", "options": [{ "label": "..." }] }] }' };
-    ctx.agent.fireHook('Notification', { message: `K3 Labs has a question: ${questions[0].question.slice(0, 200)}`, notification_type: 'question' });
+    ctx.agent.fireHook('Notification', { message: `Kuro Code has a question: ${questions[0].question.slice(0, 200)}`, notification_type: 'question' });
     const r = await ctx.agent.hooks.askUser({ agentId: ctx.agent.id, toolUseId: ctx.toolUseId, questions });
     if (typeof r === 'string' && r.trim()) return { content: `The user answered: ${r}` };
     if (r && r.message) return { content: `Instead of picking an answer, the user wrote:\n${r.message}` };

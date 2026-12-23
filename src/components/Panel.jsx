@@ -125,7 +125,7 @@ function MemorySection({ projectDir, tick }) {
           ))}
         </ul>
       ) : (
-        <div className="p-dim small">Notes K3 Labs keeps about this project, like how to build and test it and your preferences. Say "remember …" to add one.</div>
+        <div className="p-dim small">Notes Kuro Code keeps about this project, like how to build and test it and your preferences. Say "remember …" to add one.</div>
       )}
     </Section>
   );

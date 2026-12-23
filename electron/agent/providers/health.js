@@ -1,6 +1,6 @@
 'use strict';
 // A model health check that works the same on every provider: does it answer, how fast, and does
-// it call tools when asked (K3 Labs needs tool calling to read and edit files). Nothing here knows
+// it call tools when asked (Kuro Code needs tool calling to read and edit files). Nothing here knows
 // about one provider's special features; it only uses the adapter every provider already has.
 const { getAdapter, contextWindowFor } = require('./index');
 

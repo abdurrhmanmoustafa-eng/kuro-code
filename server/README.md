@@ -1,6 +1,6 @@
-# K3 Labs shared workspace
+# Kuro Code shared workspace
 
-A small server that lets two people work together from different networks: a live feed of what each of you ran, shared workflows and files, runs on each other's behalf, and an audit trail. It also carries the model filter that K3 Labs uses.
+A small server that lets two people work together from different networks: a live feed of what each of you ran, shared workflows and files, runs on each other's behalf, and an audit trail. It also carries the model filter that Kuro Code uses.
 
 One of you hosts it. The other needs only a link.
 
@@ -9,8 +9,8 @@ One of you hosts it. The other needs only a link.
 You need [Node.js](https://nodejs.org) 22.13 or newer.
 
 ```powershell
-git clone https://github.com/abdurrhmanmoustafa-eng/k3-labs.git
-cd k3-labs
+git clone https://github.com/abdurrhmanmoustafa-eng/kuro-code.git
+cd kuro-code
 npm install
 Copy-Item .env.example .env
 npm run server
@@ -52,7 +52,7 @@ Put a tunnel with a fixed address in front of `http://localhost:4747`, for examp
 ### Invite your partner
 
 1. In **Keys & people**, click **Invite** and send them the link privately. It works once.
-2. They open it in a browser, or in K3 Labs under **Shared workspace** in the sidebar, and choose a name and password.
+2. They open it in a browser, or in Kuro Code under **Shared workspace** in the sidebar, and choose a name and password.
 3. After that, both of you sign in from anywhere with your own name and password.
 
 Forgotten password: run `node server/index.js --reset-password <name>` on the computer that hosts it.
@@ -72,15 +72,15 @@ Runs happen on the server, not on anyone's PC. An agent there can only use files
 | Key | Who can use it |
 |---|---|
 | Your own | You. Your partner can use it for runs on your behalf only if you turn that on. |
-| Shared workspace key | Either of you, for any run, and in your own K3 Labs: pick **Shared workspace key** in the model menu. |
+| Shared workspace key | Either of you, for any run, and in your own Kuro Code: pick **Shared workspace key** in the model menu. |
 
-To share the key you already use in K3 Labs, press **Use this app's current API key as the shared key** under **Shared workspace → Keys & people**. The app sends its requests to this server, which adds the key and passes the answer back, so the key is never on the other person's computer. There is one shared key at a time.
+To share the key you already use in Kuro Code, press **Use this app's current API key as the shared key** under **Shared workspace → Keys & people**. The app sends its requests to this server, which adds the key and passes the answer back, so the key is never on the other person's computer. There is one shared key at a time.
 
 Keys are encrypted (AES-256-GCM) before they are stored. They are never shown again, sent to a browser, or written to a log. Whoever hosts the server controls the computer that decrypts them, so share a workspace only with someone you trust.
 
-### Your own K3 Labs sessions
+### Your own Kuro Code sessions
 
-When you join or sign in from the app, **Share my K3 Labs sessions** is ticked. Everyone in the workspace then sees all your sessions in their sidebar, earlier and imported ones included, and can continue them. Untick it to keep yours private, or change it later under **Shared workspace → Keys & people**; turning it off takes yours back out.
+When you join or sign in from the app, **Share my Kuro Code sessions** is ticked. Everyone in the workspace then sees all your sessions in their sidebar, earlier and imported ones included, and can continue them. Untick it to keep yours private, or change it later under **Shared workspace → Keys & people**; turning it off takes yours back out.
 
 - **What is sent**: the whole conversation, with the file contents and command output in it. API keys found in it are hidden. The project's files themselves are not sent.
 - **Project folder**: the first time you continue someone else's session, choose where that project is on your computer. Use Git or similar to keep the files the same.
@@ -89,7 +89,7 @@ When you join or sign in from the app, **Share my K3 Labs sessions** is ticked. 
 
 Shared sessions are stored in the server's database, readable by whoever hosts it.
 
-To show your runs in the activity feed too, turn on **Show what I run in K3 Labs in the workspace**.
+To show your runs in the activity feed too, turn on **Show what I run in Kuro Code in the workspace**.
 
 ## Model filter
 
@@ -116,8 +116,8 @@ Everything is in `data/`: the SQLite database, the encryption key and the shared
 | `config.js` | Reads `.env` |
 | `app.js` | Web server, sign-in, API, live updates |
 | `workspace.js` | People, invites, keys, workflows, runs and the audit trail |
-| `shared-sessions.js`, `llm.js` | K3 Labs sessions people share, and the relay for the shared key |
-| `runner.js` | Runs prompts and workflows with K3 Labs' agent |
+| `shared-sessions.js`, `llm.js` | Kuro Code sessions people share, and the relay for the shared key |
+| `runner.js` | Runs prompts and workflows with Kuro Code's agent |
 | `crypto.js`, `net.js` | Encryption, passwords, address checks, limits on guessing |
 | `db.js`, `schema.sql` | Database |
 | `tunnel.js` | The temporary address |

@@ -1,4 +1,4 @@
-// K3 Labs iPhone self-check. Runs inside the iPhone app's web view, only in the self-check build
+// Kuro Code iPhone self-check. Runs inside the iPhone app's web view, only in the self-check build
 // and only while scripts/phone-test.js is running on the PC. It uses the interface the way a person
 // would, and sends what it finds (and pictures of the screen, taken by the app) back to the PC.
 (function () {

@@ -286,7 +286,7 @@ function ApprovalCard({ item, onRespond }) {
   // "Bash(npm run:*)" reads as "npm run commands"
   const sug = item.suggestion;
   const sugLabel = !sug ? null : /^Bash\((.+):\*\)$/.test(sug) ? `\`${sug.replace(/^Bash\((.+):\*\)$/, '$1')}\` commands` : /^WebFetch\(domain:(.+)\)$/.test(sug) ? sug.replace(/^WebFetch\(domain:(.+)\)$/, '$1') : toolLabel(sug);
-  const who = item.agentLabel ? `Subagent "${item.agentLabel}"` : 'K3 Labs';
+  const who = item.agentLabel ? `Subagent "${item.agentLabel}"` : 'Kuro Code';
   return (
     <div className={`approval fade-in ${item.resolved ? 'resolved' : ''}`}>
       <h4>
@@ -328,7 +328,7 @@ function ApprovalCard({ item, onRespond }) {
             <button className="btn danger" onClick={() => answer('deny')}>
               Deny
             </button>
-            <input placeholder="Or tell K3 Labs what to do instead" value={feedback} onChange={(e) => setFeedback(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && answer('deny')} />
+            <input placeholder="Or tell Kuro Code what to do instead" value={feedback} onChange={(e) => setFeedback(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && answer('deny')} />
           </div>
         </>
       )}
@@ -344,7 +344,7 @@ function QueuedActions({ item }) {
   if (!onQueue) return null;
   return (
     <div className="queued-note">
-      <span>{item.sendingNow ? 'Sending now…' : 'Queued. K3 Labs reads it at its next step.'}</span>
+      <span>{item.sendingNow ? 'Sending now…' : 'Queued. Kuro Code reads it at its next step.'}</span>
       <span className="q-actions">
         {!item.sendingNow && (
           <button className="q-btn" title="Send it to the agent right away" onClick={() => onQueue(item, 'now')}>
@@ -655,7 +655,7 @@ export default function Chat({ view, tick, onRespond, onQueue, onDismiss, onRewi
           {view.interrupted && !running && onResume && (
             <div className="resume-banner fade-in">
               <TriangleAlert size={15} />
-              <span style={{ flex: 1 }}>The last run here was cut off when K3 Labs closed. Pick it up where it stopped?</span>
+              <span style={{ flex: 1 }}>The last run here was cut off when Kuro Code closed. Pick it up where it stopped?</span>
               <button className="btn small primary" onClick={() => onResume(false)}>
                 <Play size={13} /> Resume
               </button>

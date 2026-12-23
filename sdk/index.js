@@ -1,5 +1,5 @@
 'use strict';
-// K3 Labs SDK: run the K3 Labs agent from your own Node.js code.
+// Kuro Code SDK: run the Kuro Code agent from your own Node.js code.
 //
 //   const { query, run } = require('k3-labs/sdk');
 //   for await (const event of query({ prompt: 'Fix the failing test', options: { cwd, permissionMode: 'acceptEdits' } })) {

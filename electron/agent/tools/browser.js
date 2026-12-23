@@ -1,5 +1,5 @@
 'use strict';
-// The Browser tool drives the real browser shown in the K3 Labs side panel (electron/browser.js).
+// The Browser tool drives the real browser shown in the Kuro Code side panel (electron/browser.js).
 const { truncateMiddle } = require('./util');
 
 const ACTIONS = ['navigate', 'snapshot', 'click', 'type', 'press', 'scroll', 'back', 'forward', 'reload', 'screenshot', 'wait', 'ask_user'];
@@ -34,7 +34,7 @@ const Browser = {
   name: 'Browser',
   kind: 'browser',
   description:
-    'Control a real web browser that the user can watch live in the K3 Labs side panel. Use it for pages that need JavaScript, clicking, forms, logging in, or checking a web app you are building (for example http://localhost:5173). For plain reading, WebFetch is faster. ' +
+    'Control a real web browser that the user can watch live in the Kuro Code side panel. Use it for pages that need JavaScript, clicking, forms, logging in, or checking a web app you are building (for example http://localhost:5173). For plain reading, WebFetch is faster. ' +
     'Actions: navigate {url}; snapshot (page text plus numbered interactive elements); click {ref} or {x, y}; type {ref, text, submit?, clear?}; press {key} such as Enter, Tab, Escape, ctrl+a; scroll {direction up|down, amount px}; back; forward; reload; screenshot (an image of what is on screen); wait {ms}; ' +
     'ask_user {message}: hand the browser to the user and wait, for anything they must do themselves such as signing in, entering a password, a 2FA code or solving a CAPTCHA. Never type passwords or payment details yourself; ask_user instead. ' +
     'Element numbers come from the latest snapshot and change when the page changes, so snapshot again after navigating. Most actions return a fresh snapshot. The user can take control of the browser at any time; your next action then waits until they hand it back.',

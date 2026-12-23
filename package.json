@@ -1,10 +1,10 @@
 {
   "name": "k3-labs",
-  "productName": "K3 Labs",
-  "version": "1.7.0",
-  "description": "K3 Labs - an AI coding agent for your desktop. Bring your own API key, use any model.",
+  "productName": "Kuro Code",
+  "version": "1.8.0",
+  "description": "Kuro Code - an AI coding agent for your desktop. Bring your own API key, use any model.",
   "main": "electron/main.js",
-  "author": "K3 Labs",
+  "author": "Kuro Code",
   "license": "MIT",
   "engines": {
     "node": ">=22.13"
@@ -48,8 +48,8 @@
   },
   "build": {
     "appId": "com.k3labs.app",
-    "productName": "K3 Labs",
-    "copyright": "Copyright (c) 2026 K3 Labs",
+    "productName": "Kuro Code",
+    "copyright": "Copyright (c) 2026 Kuro Code",
     "directories": {
       "output": "release",
       "buildResources": "resources"
@@ -85,7 +85,7 @@
         }
       ],
       "icon": "resources/icon.ico",
-      "artifactName": "K3-Labs-Setup-${version}.${ext}"
+      "artifactName": "Kuro-Code-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -94,7 +94,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "K3 Labs",
+      "shortcutName": "Kuro Code",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
       "installerIcon": "resources/icon.ico",
@@ -105,14 +105,14 @@
       {
         "provider": "github",
         "owner": "abdurrhmanmoustafa-eng",
-        "repo": "k3-labs",
+        "repo": "kuro-code",
         "releaseType": "release"
       }
     ]
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/abdurrhmanmoustafa-eng/k3-labs.git"
+    "url": "https://github.com/abdurrhmanmoustafa-eng/kuro-code.git"
   },
   "bin": {
     "k3": "electron/cli.js"

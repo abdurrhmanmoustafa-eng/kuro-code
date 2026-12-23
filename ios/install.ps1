@@ -1,4 +1,4 @@
-# Installs (or reinstalls) the K3 Labs iPhone app from this PC.
+# Installs (or reinstalls) the Kuro Code iPhone app from this PC.
 # Plug the iPhone in with a USB cable, unlock it, then run:
 #   powershell -ExecutionPolicy Bypass -File ios\install.ps1
 # With a free Apple ID the app works for 7 days; run this again to renew it.

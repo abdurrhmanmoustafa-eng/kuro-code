@@ -1,5 +1,5 @@
 'use strict';
-// K3 Labs sessions that people in the workspace share. The server keeps the newest copy of each and
+// Kuro Code sessions that people in the workspace share. The server keeps the newest copy of each and
 // tells everyone when one changes; the apps do the merging (electron/team-sync.js).
 const { ApiError } = require('./net');
 const { text } = require('./workspace');

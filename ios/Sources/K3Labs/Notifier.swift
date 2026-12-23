@@ -36,10 +36,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func post(_ n: Note) async -> Bool {
         Notifier.lastSeen = n.at
         let c = UNMutableNotificationContent()
-        let name = n.title?.isEmpty == false ? n.title! : "K3 Labs"
+        let name = n.title?.isEmpty == false ? n.title! : "Kuro Code"
         switch n.kind {
         case "approval": c.title = "Waiting for your OK"
-        case "question": c.title = "K3 Labs has a question"
+        case "question": c.title = "Kuro Code has a question"
         case "error": c.title = "Stopped with an error"
         default: c.title = "Done"
         }

@@ -15,8 +15,8 @@ import UpdatePopup from './components/UpdatePopup.jsx';
 import { SUBAGENTS_DEFAULT } from './components/Subagents.jsx';
 import { applyTheme } from './theme.js';
 
-const HELP = `### K3 Labs quick guide
-- **Ask for anything**: K3 Labs reads and edits files, runs commands, searches the web and spins up **subagents** to work in parallel.
+const HELP = `### Kuro Code quick guide
+- **Ask for anything**: Kuro Code reads and edits files, runs commands, searches the web and spins up **subagents** to work in parallel.
 - **Model**: pick any model from any provider in the model menu, or type any model id. Add keys in Settings → Providers.
 - **Effort**: Light → Medium → High → Max, plus **Ultracode** for big tasks: it plans, builds and tests autonomously for hours until everything is verified.
 - **Permissions**: *Ask* (default) asks before edits and commands, *Accept edits*, *Full auto*, or *Plan* (read-only).
@@ -796,14 +796,14 @@ export default function App() {
     api.invoke('browser:close');
   };
 
-  // Installing closes K3 Labs, so a working agent is worth a question first.
+  // Installing closes Kuro Code, so a working agent is worth a question first.
   const installUpdate = () => {
     const go = () => api.invoke('update:install').catch((e) => toast(errMsg(e), true));
     const n = runningIds.size;
     if (!n) return go();
     setConfirm({
       title: 'Update now?',
-      body: `${n === 1 ? 'An agent is' : `${n} agents are`} still working. Updating closes K3 Labs and stops ${n === 1 ? 'it' : 'them'}. You can resume when it opens again.`,
+      body: `${n === 1 ? 'An agent is' : `${n} agents are`} still working. Updating closes Kuro Code and stops ${n === 1 ? 'it' : 'them'}. You can resume when it opens again.`,
       confirmLabel: 'Update',
       danger: false,
       onConfirm: () => {

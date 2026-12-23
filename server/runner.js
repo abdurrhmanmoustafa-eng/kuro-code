@@ -1,5 +1,5 @@
 'use strict';
-// Runs prompts and workflows with K3 Labs' own agent, on behalf of one person.
+// Runs prompts and workflows with Kuro Code's own agent, on behalf of one person.
 //
 // A run can read and change files in the shared folder and nothing else: no commands, no web, no
 // paths outside it (services.sandboxDir in the agent). Runs that may change files go one at a time.
@@ -303,7 +303,7 @@ class Runner {
     }, 120);
   }
 
-  // ---------------------------------------------------------------- runs from someone's own K3 Labs
+  // ---------------------------------------------------------------- runs from someone's own Kuro Code
   // The desktop app can share what its owner runs there. It reports the start, then the end.
   report(user, body) {
     const id = text(body.id, 'The run id', { max: 64 });
@@ -317,7 +317,7 @@ class Runner {
     const count = (v) => Math.max(0, Math.round(Number(v) || 0));
     const output = str(body.output, 100000);
     const row = {
-      title: str(body.title, 80) || 'A session in K3 Labs',
+      title: str(body.title, 80) || 'A session in Kuro Code',
       prompt: str(body.prompt, 20000),
       status,
       error: str(body.error, 500) || null,
@@ -325,7 +325,7 @@ class Runner {
       model: str(body.model, 120),
       host: str(body.host, 200),
       files: list(body.files, 200).map((f) => ({ path: str(f && f.path, 300), change: f && f.change === 'created' ? 'created' : 'changed', step: 0 })),
-      steps: [{ name: 'In their own K3 Labs', status, output, actions: [] }],
+      steps: [{ name: 'In their own Kuro Code', status, output, actions: [] }],
       filter_status: Object.hasOwn(RANK, body.filterStatus) ? body.filterStatus : 'unknown',
       filter_notes: list(body.filterNotes, 20).map((n) => str(n, 300)),
       tokens_in: count(body.tokensIn),
@@ -336,7 +336,7 @@ class Runner {
     else this.db.insert('runs', { id, ...row, workflow_id: null, requested_by: user.id, executed_as: user.id, key_mode: 'app', source: 'app', files_access: 1, created_at: now, started_at: now });
     const ended = status !== 'running' && (!old || old.status === 'running');
     if (!old || ended) {
-      const where = ' in their own K3 Labs';
+      const where = ' in their own Kuro Code';
       this.ws.record({
         by: user.id,
         action: `run.${ended ? status : 'started'}`,

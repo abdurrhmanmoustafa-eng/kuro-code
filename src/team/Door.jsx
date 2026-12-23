@@ -58,7 +58,7 @@ export default function Door({ invite = '', address, onAddress, note, onSubmit }
         <label className="tm-check">
           <input id="door-s" type="checkbox" checked={f.shareSessions} onChange={(e) => setF({ ...f, shareSessions: e.target.checked })} />
           <span>
-            Share my K3 Labs sessions
+            Share my Kuro Code sessions
             <span className="tiny">Everyone in the workspace can read and continue all of them, including earlier and imported ones, with the file contents in them. You can turn this off later.</span>
           </span>
         </label>

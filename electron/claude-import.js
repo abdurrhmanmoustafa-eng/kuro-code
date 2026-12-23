@@ -1,10 +1,10 @@
 'use strict';
-// Copies Claude Code's saved sessions into K3 Labs. Claude Code's own files are only ever read.
+// Copies Claude Code's saved sessions into Kuro Code. Claude Code's own files are only ever read.
 //
 // Claude Code keeps one .jsonl file per session in ~/.claude/projects/<project>/. Records form a tree
 // (each names its parent), so a rewound conversation leaves dead branches behind: only the branch
 // that ends at the newest message is copied. What came before the last compaction goes to the
-// archive, which is shown in the chat but not sent to the model, as in K3 Labs' own sessions.
+// archive, which is shown in the chat but not sent to the model, as in Kuro Code's own sessions.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -74,10 +74,10 @@ function userBlocks(r) {
     if (b.type === 'tool_result') out.push({ type: 'tool_result', toolUseId: b.tool_use_id, isError: !!b.is_error, content: cut(resultText(b.content), MAX_LIVE) });
     else if (b.type === 'text') {
       const t = typedText(b.text);
-      // "[K3 Labs]" notes reach the model but are not shown as something the person said.
-      if (t) out.push({ type: 'text', text: person ? t : `[K3 Labs] A note Claude Code added:\n${cut(t, MAX_LIVE)}` });
+      // "[Kuro Code]" notes reach the model but are not shown as something the person said.
+      if (t) out.push({ type: 'text', text: person ? t : `[Kuro Code] A note Claude Code added:\n${cut(t, MAX_LIVE)}` });
     } else if (b.type === 'image' && b.source && b.source.type === 'base64') out.push({ type: 'image', mediaType: b.source.media_type, data: b.source.data, name: 'image' });
-    else if (b.type === 'document') out.push({ type: 'text', text: `[K3 Labs] A document was attached here${b.title ? `: ${b.title}` : ''}.` });
+    else if (b.type === 'document') out.push({ type: 'text', text: `[Kuro Code] A document was attached here${b.title ? `: ${b.title}` : ''}.` });
   }
   return out;
 }
@@ -108,7 +108,7 @@ function liveBranch(nodes, byId) {
   return (x) => live.has(x.uuid) || (x.kind === 'assistant' && replies.has(x.reply));
 }
 
-// Turns the kept records into K3 Labs messages. Each tool result goes right after its call, where
+// Turns the kept records into Kuro Code messages. Each tool result goes right after its call, where
 // every provider needs it; a result whose call is missing is left out.
 function toMessages(nodes) {
   const out = [];
@@ -202,7 +202,7 @@ async function readSession({ id, file, mtime }) {
   talk.forEach((n, i) => n.summary && (split = i));
   const archive = toMessages(talk.slice(0, split)).map(forArchive).filter((m) => m.content.length);
   const messages = toMessages(talk.slice(split));
-  const said = [...archive, ...messages].filter((m) => m.role === 'user').flatMap((m) => m.content).find((b) => b.type === 'text' && !b.text.startsWith('[K3 Labs]') && !b.text.startsWith(CONTINUES));
+  const said = [...archive, ...messages].filter((m) => m.role === 'user').flatMap((m) => m.content).find((b) => b.type === 'text' && !/^\[(Kuro Code|K3 Labs)\]/.test(b.text) && !b.text.startsWith(CONTINUES));
   if (!said && !messages.some((m) => m.role === 'assistant')) return null;
   const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
   const title = clean(titles.custom) || clean(titles.ai) || clean(titles.summary) || clean(said && said.text) || 'Claude Code session';
@@ -240,7 +240,7 @@ class ClaudeImport {
   }
 
   // Sessions to copy now: new ones, and ones that grew in Claude Code since. A copy that was
-  // continued, renamed or deleted in K3 Labs is left as the person made it.
+  // continued, renamed or deleted in Kuro Code is left as the person made it.
   pending() {
     const ledger = this.ledger();
     const here = new Map(this.store.index().map((s) => [s.id, s]));

@@ -1,5 +1,5 @@
 'use strict';
-// Provider registry. K3 Labs speaks two wire protocols:
+// Provider registry. Kuro Code speaks two wire protocols:
 //   - "anthropic": the Anthropic Messages API (official @anthropic-ai/sdk)
 //   - "openai":    the OpenAI Chat Completions API, which nearly every other
 //                  vendor and local runtime implements (OpenRouter, Gemini,
@@ -54,7 +54,7 @@ const PRESETS = {
     keyUrl: 'https://openrouter.ai/keys',
     reasoning: 'openrouter',
     streamUsage: true,
-    headers: { 'X-Title': 'K3 Labs' },
+    headers: { 'X-Title': 'Kuro Code' },
     models: ['anthropic/claude-opus-4.1', 'openai/gpt-5', 'google/gemini-2.5-pro', 'qwen/qwen3-coder', 'deepseek/deepseek-chat-v3.1', 'moonshotai/kimi-k2', 'x-ai/grok-code-fast-1'],
     defaultModel: 'openai/gpt-5',
     modelPattern: '^[\\w.-]+/[\\w.:-]+$',
@@ -208,7 +208,7 @@ function rawAdapter(api) {
   return require('./openai');
 }
 
-// Every AI request in K3 Labs goes through getAdapter().streamTurn, so a middleware set here sees
+// Every AI request in Kuro Code goes through getAdapter().streamTurn, so a middleware set here sees
 // all of them: the chat, subagents, titles, side questions, the command line and the team server.
 let middleware = null; // (request, api) => result
 function setRequestMiddleware(fn) {

@@ -55,7 +55,7 @@ export default function FilterSettings({ toast }) {
           <option value="always">For every model</option>
           <option value="off">Off</option>
         </select>
-        <span className="help">Asked when K3 Labs opens, every 25 minutes while you use it, and after 2 suspicious replies in a row. It uses a small amount of your tokens each time. Small and local models are skipped, because they are expected to get it wrong.</span>
+        <span className="help">Asked when Kuro Code opens, every 25 minutes while you use it, and after 2 suspicious replies in a row. It uses a small amount of your tokens each time. Small and local models are skipped, because they are expected to get it wrong.</span>
       </div>
       <h2 className="tm-h">Fallback provider</h2>
       <p className="desc">Optional. If the question is answered wrongly twice in a row, your messages go to this provider until your main one passes again. It will see your conversations, so use one you trust.</p>

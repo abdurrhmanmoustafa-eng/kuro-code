@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Download, X } from '../icons.js';
 import { api } from '../api.js';
 
-const RELEASES = 'https://github.com/abdurrhmanmoustafa-eng/k3-labs/releases';
+const RELEASES = 'https://github.com/abdurrhmanmoustafa-eng/kuro-code/releases';
 
 /**
  * The small pop-up for a new version. It shows up as soon as one is found; "Update" installs it, or
@@ -26,9 +26,9 @@ export default function UpdatePopup({ update, busy, onInstall }) {
         <Download size={15} />
       </span>
       <div className="up-main">
-        <div className="up-title">K3 Labs {update.version} is {ready ? 'ready' : 'available'}</div>
+        <div className="up-title">Kuro Code {update.version} is {ready ? 'ready' : 'available'}</div>
         <div className="up-sub">
-          {wanted ? `Installs when the download is done… ${pct}%` : loading ? `Downloading… ${pct}%` : busy ? 'Updating stops the agent that is working.' : 'K3 Labs closes and opens again.'}
+          {wanted ? `Installs when the download is done… ${pct}%` : loading ? `Downloading… ${pct}%` : busy ? 'Updating stops the agent that is working.' : 'Kuro Code closes and opens again.'}
         </div>
         {loading && (
           <div className="up-bar">

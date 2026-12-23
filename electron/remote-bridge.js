@@ -1,4 +1,4 @@
-// K3 Labs on the phone: this runs in the iPhone app's web view before the interface loads. It gives
+// Kuro Code on the phone: this runs in the iPhone app's web view before the interface loads. It gives
 // the interface the same window.k3 the desktop window has, but over HTTPS to the PC:
 // invoke() becomes a request and on() listens to a live event stream that resumes where it left off.
 (function () {

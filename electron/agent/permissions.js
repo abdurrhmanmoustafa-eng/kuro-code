@@ -13,7 +13,7 @@
 //   "Task(explore)"             one subagent type
 //
 // Order of evaluation, first match wins:
-//   1. K3 Labs' own data folder (keys, sessions)          -> deny, always
+//   1. Kuro Code's own data folder (keys, sessions)          -> deny, always
 //   2. deny rules                                        -> deny, in every mode, never overridden
 //   3. ask rules                                         -> ask, even in Full auto
 //   4. credential files, high-risk commands              -> ask, even in Full auto,
@@ -181,7 +181,7 @@ function secretRegexes(cwd, home) {
 function sensitivePath(abs, { cwd, home, protectedPaths = [] }) {
   if (!abs) return null;
   for (const pp of protectedPaths) {
-    if (pp && isInsideReal(abs, pp)) return { level: 'deny', reason: "K3 Labs' own data folder (API keys, sessions, settings)" };
+    if (pp && isInsideReal(abs, pp)) return { level: 'deny', reason: "Kuro Code's own data folder (API keys, sessions, settings)" };
   }
   if (SECRET_OK.test(abs)) return null;
   const real = realPath(abs);
@@ -300,14 +300,14 @@ function assessCommand(command, { home = os.homedir(), cwd, protectedPaths = [] 
       if (!reasons.includes(why)) reasons.push(why);
     }
   }
-  // Commands that read credential files, or reach into K3 Labs' own data folder.
+  // Commands that read credential files, or reach into Kuro Code's own data folder.
   const lower = cmd.replace(/\\/g, '/').toLowerCase();
   const homeN = norm(home).toLowerCase();
   for (const pp of protectedPaths) {
     const p = norm(pp).toLowerCase();
     if (p && (lower.includes(p) || lower.includes(p.replace(/^([a-z]):/, '/$1')))) {
       level = 'high';
-      reasons.push("touches K3 Labs' own data folder (API keys, sessions)");
+      reasons.push("touches Kuro Code's own data folder (API keys, sessions)");
     }
   }
   if (/(~|\$home|\$env:userprofile|%userprofile%|\$\{?home\}?)\/?\.?(ssh|aws|azure|gnupg|kube|docker\/config|git-credentials|netrc|npmrc|pypirc|config\/gh)\b/i.test(lower) || (homeN && new RegExp(`${homeN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.(ssh|aws|gnupg|kube|git-credentials|netrc)`).test(lower)) || /\bid_(rsa|ed25519|ecdsa)\b/.test(lower)) {
@@ -475,7 +475,7 @@ function sameDir(a, b) {
 
 // Settings files that can hold permissions and hooks, in order. Project files hold deny and ask
 // rules that always apply; their allow rules and hooks apply only once the user trusts the project.
-// home is the user's home folder; k3Home is K3 Labs' own folder (~/.k3labs unless moved).
+// home is the user's home folder; k3Home is Kuro Code's own folder (~/.k3labs unless moved).
 function settingsFiles({ cwd, home = os.homedir(), k3Home, claudeCompat = true }) {
   const files = [{ file: path.join(k3Home || path.join(home, '.k3labs'), 'settings.json'), scope: 'user' }];
   if (claudeCompat) files.push({ file: path.join(home, '.claude', 'settings.json'), scope: 'user' });
@@ -505,7 +505,7 @@ function loadRules({ settings = {}, cwd, home = os.homedir(), k3Home }) {
       out.sources.push({ source, kind, count: list.length });
     }
   };
-  add(settings.permissions, 'K3 Labs settings', true);
+  add(settings.permissions, 'Kuro Code settings', true);
   const projectRules = (settings.projectRules || {})[norm(cwd || '')];
   if (projectRules) add(projectRules, 'Saved for this project', true);
   const trusted = isTrusted(settings, cwd);

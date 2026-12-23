@@ -32,8 +32,8 @@ struct ScannerSheet: View {
                     .frame(width: 250, height: 250)
                 Spacer()
                 Text(denied
-                     ? "Camera access is off. Turn it on in Settings › K3 Labs, or paste the pairing link instead."
-                     : "Point at the QR code in K3 Labs on your PC\n(Settings › Phone › Pair a phone).")
+                     ? "Camera access is off. Turn it on in Settings › Kuro Code, or paste the pairing link instead."
+                     : "Point at the QR code in Kuro Code on your PC\n(Settings › Phone › Pair a phone).")
                     .font(.system(size: 15))
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.white)

@@ -27,7 +27,7 @@ function Group({ title, all, picked, onPick, icon, empty }) {
       <div className="pop-group">
         <span>{title}</span>
         {here ? (
-          <button onClick={() => onPick([])} title="Let K3 Labs choose">
+          <button onClick={() => onPick([])} title="Let Kuro Code choose">
             {here} picked · Clear
           </button>
         ) : (

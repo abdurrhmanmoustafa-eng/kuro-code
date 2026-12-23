@@ -5,7 +5,7 @@
 const path = require('path');
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
-  console.error(`K3 Labs' server needs Node.js 22.13 or newer. This is ${process.version}.`);
+  console.error(`Kuro Code's server needs Node.js 22.13 or newer. This is ${process.version}.`);
   process.exit(1);
 }
 const { ModelGuard } = require('../electron/agent/guard');
@@ -95,7 +95,7 @@ async function main() {
     }
   }
 
-  const lines = ['', '  K3 Labs shared workspace is running', '', `  On this computer:  ${s.localUrl}`];
+  const lines = ['', '  Kuro Code shared workspace is running', '', `  On this computer:  ${s.localUrl}`];
   if (s.app.publicUrl) lines.push(`  From anywhere:     ${s.app.publicUrl}`);
   if (s.workspace.activeCount() === 0) {
     const inv = s.workspace.createInvite();

@@ -1,4 +1,4 @@
-// Types for the K3 Labs SDK (sdk/index.js).
+// Types for the Kuro Code SDK (sdk/index.js).
 export type PermissionMode = 'plan' | 'ask' | 'acceptEdits' | 'auto';
 
 export interface RunOptions {
@@ -25,7 +25,7 @@ export interface RunOptions {
   mcp?: boolean;
   apiKey?: string;
   baseURL?: string;
-  /** Where K3 Labs keeps its settings and sessions. Default: the app's folder. */
+  /** Where Kuro Code keeps its settings and sessions. Default: the app's folder. */
   userDataDir?: string;
   signal?: AbortSignal;
   onEvent?: (event: AgentEvent) => void;

@@ -1,5 +1,5 @@
 'use strict';
-// Lets everyone in the workspace use the shared API key from their own K3 Labs, without the key ever
+// Lets everyone in the workspace use the shared API key from their own Kuro Code, without the key ever
 // leaving this server: the app sends its model request here, the key is added, and the answer is
 // passed back as it arrives. It runs over a WebSocket because temporary Cloudflare addresses hold
 // back streamed HTTP answers until they are complete.

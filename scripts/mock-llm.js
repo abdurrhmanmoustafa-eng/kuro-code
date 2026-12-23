@@ -1,5 +1,5 @@
 'use strict';
-// A scripted mock LLM server for testing K3 Labs without real API keys.
+// A scripted mock LLM server for testing Kuro Code without real API keys.
 // Speaks the OpenAI Chat Completions and Anthropic Messages streaming
 // protocols. The conversation's first user message selects a scenario with
 // "#scenario:<name>"; the number of assistant turns so far picks the step.
@@ -62,7 +62,7 @@ function script(scenario, step, ctx) {
       ][step];
     case 'basic':
       return [
-        { thinking: 'I will create the file first.', text: 'Creating the file.', tools: [call('Write', { file_path: 'hello.txt', content: 'Hello from K3 Labs\n' })] },
+        { thinking: 'I will create the file first.', text: 'Creating the file.', tools: [call('Write', { file_path: 'hello.txt', content: 'Hello from Kuro Code\n' })] },
         { text: 'Reading it back.', tools: [call('Read', { file_path: 'hello.txt' }), call('Glob', { pattern: '*.txt' })] },
         { tools: [call('Edit', { file_path: 'hello.txt', old_string: 'Hello', new_string: 'Hi' })] },
         { tools: [call('Bash', { command: 'echo k3-ok', description: 'Print a marker' })] },
@@ -75,11 +75,11 @@ function script(scenario, step, ctx) {
           text: "I'll create a small greeting module, refine it, then run it to confirm it works.",
           tools: [call('Write', { file_path: 'greet.js', content: "function greet(name) {\n  return 'Hello, ' + name;\n}\n\nconsole.log(greet('world'));\n" })],
         },
-        { tools: [call('Read', { file_path: 'greet.js' }), call('Edit', { file_path: 'greet.js', old_string: "return 'Hello, ' + name;", new_string: 'return `Hello, ${name}! Welcome to K3 Labs.`;' })] },
+        { tools: [call('Read', { file_path: 'greet.js' }), call('Edit', { file_path: 'greet.js', old_string: "return 'Hello, ' + name;", new_string: 'return `Hello, ${name}! Welcome to Kuro Code.`;' })] },
         { tools: [call('Bash', { command: 'node greet.js', description: 'Run the module' })] },
         {
           text:
-            'Done - **greet.js** is in place and runs cleanly.\n\n### What changed\n- Added a `greet(name)` helper\n- Switched to a template string\n\n```js\nfunction greet(name) {\n  return `Hello, ${name}! Welcome to K3 Labs.`;\n}\n```\n\nOutput: `' +
+            'Done - **greet.js** is in place and runs cleanly.\n\n### What changed\n- Added a `greet(name)` helper\n- Switched to a template string\n\n```js\nfunction greet(name) {\n  return `Hello, ${name}! Welcome to Kuro Code.`;\n}\n```\n\nOutput: `' +
             ctx.lastResult.trim().split('\n')[0] +
             '`',
         },
@@ -491,7 +491,7 @@ function startMockServer({ port = 0, usageInput = 1000 } = {}) {
       };
       if (req.method === 'GET' && url === '/page') {
         res.writeHead(200, { 'Content-Type': 'text/html' });
-        return res.end('<!doctype html><title>K3 test page</title><body style="font:16px sans-serif;padding:24px"><h1>Test form</h1><input id="name" placeholder="Your name"> <button onclick="document.getElementById(\'out\').textContent=\'CLICKED:\'+document.getElementById(\'name\').value">Press me</button><p id="out"></p></body>');
+        return res.end('<!doctype html><title>Kuro Code test page</title><body style="font:16px sans-serif;padding:24px"><h1>Test form</h1><input id="name" placeholder="Your name"> <button onclick="document.getElementById(\'out\').textContent=\'CLICKED:\'+document.getElementById(\'name\').value">Press me</button><p id="out"></p></body>');
       }
       if (req.method === 'POST' && url === '/__control') {
         Object.assign(state, body);

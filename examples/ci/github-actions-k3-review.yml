@@ -1,4 +1,4 @@
-# K3 Labs in CI: review each pull request with the `k3` command and post the review as a comment.
+# Kuro Code in CI: review each pull request with the `k3` command and post the review as a comment.
 #
 # Copy this file to .github/workflows/k3-review.yml in your repository, then add a repository
 # secret with your model provider's API key (here ANTHROPIC_API_KEY; for another provider set
@@ -7,7 +7,7 @@
 # The agent runs read-only (plan mode): it can read the code and run read-only commands, but it
 # cannot edit files or run anything that changes the checkout. Widen that with --allowedTools only
 # for commands you trust, e.g. --allowedTools "Bash(npm test:*)".
-name: K3 Labs review
+name: Kuro Code review
 
 on:
   pull_request:
@@ -30,10 +30,10 @@ jobs:
         with:
           node-version: 22
 
-      # The `k3` command is the K3 Labs engine without the window. Installing from the repository
+      # The `k3` command is the Kuro Code engine without the window. Installing from the repository
       # skips the desktop app's development packages (Electron, the UI build tools).
-      - name: Install K3 Labs
-        run: npm install --global --omit=dev github:abdurrhmanmoustafa-eng/k3-labs
+      - name: Install Kuro Code
+        run: npm install --global --omit=dev github:abdurrhmanmoustafa-eng/kuro-code
 
       - name: Review the change
         env:
@@ -51,7 +51,7 @@ jobs:
             --max-turns 40 \
             --no-save \
             --output-format json > /tmp/review.json
-          node -e "const r=require('/tmp/review.json'); if (r.isError) { console.error(r.error || 'The review failed'); process.exit(1) } require('fs').writeFileSync('/tmp/review.md', '### K3 Labs review\n\n' + r.result + '\n\n<sub>' + r.turns + ' turns, ' + Math.round(r.durationMs/1000) + 's' + (r.costUsd != null ? ', about $' + r.costUsd.toFixed(3) : '') + '</sub>')"
+          node -e "const r=require('/tmp/review.json'); if (r.isError) { console.error(r.error || 'The review failed'); process.exit(1) } require('fs').writeFileSync('/tmp/review.md', '### Kuro Code review\n\n' + r.result + '\n\n<sub>' + r.turns + ' turns, ' + Math.round(r.durationMs/1000) + 's' + (r.costUsd != null ? ', about $' + r.costUsd.toFixed(3) : '') + '</sub>')"
 
       - name: Post the review
         env:

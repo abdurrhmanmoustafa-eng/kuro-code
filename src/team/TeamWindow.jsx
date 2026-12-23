@@ -24,7 +24,7 @@ const appClient = {
     return () => offs.forEach((off) => off && off());
   },
   download: async (path) => {
-    if (api.remote) throw new Error('Download shared files from K3 Labs on your computer, or from the workspace page.');
+    if (api.remote) throw new Error('Download shared files from Kuro Code on your computer, or from the workspace page.');
     unwrap(await invoke('team:download', path));
   },
 };
@@ -43,15 +43,15 @@ function ShareRuns({ status, onChange }) {
         <button className="btn small" id="share-key" onClick={useMine}>
           Use this app&apos;s current API key as the shared key
         </button>
-        <div className="tiny">Everyone in the workspace can then use it in K3 Labs, on your bill. They never see the key.</div>
+        <div className="tiny">Everyone in the workspace can then use it in Kuro Code, on your bill. They never see the key.</div>
         {note && <div className="tiny">{note}</div>}
       </div>
       <h2 className="tm-h">This app&apos;s sessions</h2>
       {status.oldServer && <div className="notice">The workspace server is an older version. Sessions and the shared key work in the app once its host updates and restarts it.</div>}
       <div className="tm-toggle">
-        <Toggle on={status.shareSessions} label="Share my K3 Labs sessions" onChange={(on) => say(invoke('team:shareSessions', on).then(onChange))} />
+        <Toggle on={status.shareSessions} label="Share my Kuro Code sessions" onChange={(on) => say(invoke('team:shareSessions', on).then(onChange))} />
         <span>
-          Share my K3 Labs sessions
+          Share my Kuro Code sessions
           <span className="tiny">
             Everyone here can read and continue all of them, including earlier and imported ones, with the file contents in them. API keys found in them are hidden. Turning this off takes yours back out of the workspace.
             {status.progress ? ` Syncing ${status.progress.done + 1} of ${status.progress.total}…` : ''}
@@ -59,9 +59,9 @@ function ShareRuns({ status, onChange }) {
         </span>
       </div>
       <div className="tm-toggle">
-        <Toggle on={status.shareRuns} label="Show what I run in K3 Labs in the workspace" onChange={(on) => invoke('team:share', on).then(onChange)} />
+        <Toggle on={status.shareRuns} label="Show what I run in Kuro Code in the workspace" onChange={(on) => invoke('team:share', on).then(onChange)} />
         <span>
-          Show what I run in K3 Labs in the workspace
+          Show what I run in Kuro Code in the workspace
           <span className="tiny">
             From now on, the other person sees each message you send in any project, the final answer, the names of changed files and the filter status. File contents and earlier sessions are not sent.
           </span>
@@ -112,7 +112,7 @@ export default function TeamWindow({ onClose }) {
               <Door
                 address={address}
                 onAddress={setAddress}
-                note={note || 'Work with one other person, from anywhere. One of you hosts the workspace first: see server/README.md in the K3 Labs repository.'}
+                note={note || 'Work with one other person, from anywhere. One of you hosts the workspace first: see server/README.md in the Kuro Code repository.'}
                 onSubmit={async (kind, body) => {
                   unwrap(await invoke('team:enter', kind, address, body));
                   setNote('');

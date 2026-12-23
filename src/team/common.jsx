@@ -73,4 +73,4 @@ export function FilterBadge({ status }) {
   );
 }
 
-export const KEY_LABEL = { individual: 'own key', shared: 'shared key', app: 'their own K3 Labs' };
+export const KEY_LABEL = { individual: 'own key', shared: 'shared key', app: 'their own Kuro Code' };

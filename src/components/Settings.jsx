@@ -285,7 +285,7 @@ function General({ settings, save, info, providers }) {
         <div className="field">
           <label>Compact context at (tokens)</label>
           <input className="input" type="number" value={settings.compactAtTokens} onChange={num('compactAtTokens')} />
-          <span className="help">When a conversation grows past this, K3 Labs summarizes older turns so long tasks can keep going. Never above 80% of the model's window.</span>
+          <span className="help">When a conversation grows past this, Kuro Code summarizes older turns so long tasks can keep going. Never above 80% of the model's window.</span>
         </div>
         <div className="field">
           <label>Context window for unknown models</label>
@@ -310,7 +310,7 @@ function General({ settings, save, info, providers }) {
       <BackupModel settings={settings} save={save} providers={providers || []} />
       <ToggleRow label="Anthropic web search" help="Lets Claude models search the web (server-side tool, billed per search by Anthropic)." on={settings.webSearch} onChange={(v) => save({ webSearch: v })} />
       <ToggleRow label="Refusal fallback for Claude" help="If a newer Claude model declines a request, the API retries it on a fallback model automatically." on={settings.refusalFallback} onChange={(v) => save({ refusalFallback: v })} />
-      <ToggleRow label="Load Claude Code skills, commands, agents and plugins" help="Also read ~/.claude and <project>/.claude folders, so your existing Claude Code setup works in K3 Labs." on={settings.claudeCompat} onChange={(v) => save({ claudeCompat: v })} />
+      <ToggleRow label="Load Claude Code skills, commands, agents and plugins" help="Also read ~/.claude and <project>/.claude folders, so your existing Claude Code setup works in Kuro Code." on={settings.claudeCompat} onChange={(v) => save({ claudeCompat: v })} />
       <CodeIntelligence settings={settings} save={save} />
       <TelemetryCard settings={settings} save={save} />
     </>
@@ -362,7 +362,7 @@ function BackupModel({ settings, save, providers }) {
       <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
         <div style={{ flex: 1 }}>
           <div className="card-title">Backup model</div>
-          <div className="card-sub">When your model keeps failing (busy, overloaded or down), K3 Labs switches to this one and carries on, then tries your main model again later.</div>
+          <div className="card-sub">When your model keeps failing (busy, overloaded or down), Kuro Code switches to this one and carries on, then tries your main model again later.</div>
         </div>
         <Toggle on={!!b.enabled} onChange={(v) => set({ enabled: v })} />
       </div>
@@ -427,7 +427,7 @@ function Usage({ settings, save, providers }) {
   return (
     <>
       <h2>Usage & limits</h2>
-      <p className="desc">What K3 Labs has spent on model calls, worked out from token counts and the prices below. Your provider's bill is the final word.</p>
+      <p className="desc">What Kuro Code has spent on model calls, worked out from token counts and the prices below. Your provider's bill is the final word.</p>
       <div className="row2">
         <div className="card">
           <div className="card-sub">Today</div>
@@ -556,7 +556,7 @@ function CodeIntelligence({ settings, save }) {
         <div style={{ flex: 1 }}>
           <div className="card-title">Code intelligence</div>
           <div className="card-sub">
-            Language servers let the agent jump to definitions, find references and see type errors right after it edits a file. K3 Labs uses the ones you have installed. Add others under <span className="mono">lspServers</span> in settings or with a plugin's <span className="mono">.lsp.json</span>.
+            Language servers let the agent jump to definitions, find references and see type errors right after it edits a file. Kuro Code uses the ones you have installed. Add others under <span className="mono">lspServers</span> in settings or with a plugin's <span className="mono">.lsp.json</span>.
           </div>
         </div>
         <Toggle on={on} onChange={(v) => save({ lsp: v })} />
@@ -672,7 +672,7 @@ function Voice({ settings, save, providers }) {
   return (
     <>
       <h2>Voice</h2>
-      <p className="desc">Talk to K3 Labs. Use the microphone button to dictate, or press Ctrl+Shift+V for a hands-free conversation: it listens, sends when you pause, and reads the answer aloud.</p>
+      <p className="desc">Talk to Kuro Code. Use the microphone button to dictate, or press Ctrl+Shift+V for a hands-free conversation: it listens, sends when you pause, and reads the answer aloud.</p>
       <div className="row2">
         <div className="field">
           <label>Speech-to-text provider</label>
@@ -761,7 +761,7 @@ function Voice({ settings, save, providers }) {
       <button
         className="btn"
         onClick={() => {
-          const u = new SpeechSynthesisUtterance('Hi, I am K3 Labs. Ready when you are.');
+          const u = new SpeechSynthesisUtterance('Hi, I am Kuro Code. Ready when you are.');
           const vv = voices.find((x) => x.name === v.ttsVoice);
           if (vv) u.voice = vv;
           window.speechSynthesis.speak(u);
@@ -1146,7 +1146,7 @@ function Agents({ projectDir, info }) {
     <>
       <h2>Subagents</h2>
       <p className="desc">
-        K3 Labs can hand work to subagents with the Task tool. Each one gets a fresh context, its own tools and model, runs in parallel with others (or in the background while the agent carries on) and reports back. They are Markdown files in <span className="mono">{info && info.home}\agents</span>, <span className="mono">.k3labs/agents</span> or the Claude Code folders.
+        Kuro Code can hand work to subagents with the Task tool. Each one gets a fresh context, its own tools and model, runs in parallel with others (or in the background while the agent carries on) and reports back. They are Markdown files in <span className="mono">{info && info.home}\agents</span>, <span className="mono">.k3labs/agents</span> or the Claude Code folders.
       </p>
       {editing ? (
         <AgentForm
@@ -1262,7 +1262,7 @@ function About({ info }) {
           <Logo size={28} />
         </div>
         <div>
-          <h2 style={{ margin: 0 }}>K3 Labs {info && info.version}</h2>
+          <h2 style={{ margin: 0 }}>Kuro Code {info && info.version}</h2>
           <div className="tiny" style={{ fontSize: 12.5, color: 'var(--muted)' }}>
             An AI coding agent for your desktop. Bring your own key, use any model.
           </div>

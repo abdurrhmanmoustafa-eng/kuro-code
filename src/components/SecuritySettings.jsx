@@ -97,7 +97,7 @@ export function Permissions({ projectDir, toast }) {
       <h2>Permissions</h2>
       <p className="desc">
         Rules decide what the agent may do before the permission mode is asked. They use the Claude Code rule format, so rules in <span className="mono">.claude/settings.json</span> work too. Deny rules,
-        credentials files (.env, SSH keys, cloud logins), K3 Labs' own data folder and high-risk commands (force pushes, deleting a drive, piping downloads into a shell) are checked in every mode, Full auto
+        credentials files (.env, SSH keys, cloud logins), Kuro Code's own data folder and high-risk commands (force pushes, deleting a drive, piping downloads into a shell) are checked in every mode, Full auto
         included.
       </p>
 
@@ -297,7 +297,7 @@ export function Hooks({ projectDir, toast }) {
         <History size={15} /> Recent runs
       </h3>
       <div className="card perm-history">
-        {runs.length === 0 && <div className="tiny">No hook has run since K3 Labs started.</div>}
+        {runs.length === 0 && <div className="tiny">No hook has run since Kuro Code started.</div>}
         {runs.slice(0, 60).map((r, i) => (
           <details key={i} className="hook-run">
             <summary>

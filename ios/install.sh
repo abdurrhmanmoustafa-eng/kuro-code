@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the K3 Labs iPhone app with xtool. Run by install.ps1 inside WSL.
+# Installs the Kuro Code iPhone app with xtool. Run by install.ps1 inside WSL.
 # Usage: install.sh <path of the ios folder, as WSL sees it>
 set -e
 SRC="$1"

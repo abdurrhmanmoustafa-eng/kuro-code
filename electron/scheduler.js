@@ -1,5 +1,5 @@
 'use strict';
-// Scheduled tasks: a prompt that K3 Labs runs in a project on a cron schedule, while the app is open.
+// Scheduled tasks: a prompt that Kuro Code runs in a project on a cron schedule, while the app is open.
 // Cron has five fields (minute hour day-of-month month day-of-week) in local time, with *, lists,
 // ranges and steps, plus @hourly, @daily, @weekly and @monthly.
 

@@ -529,7 +529,7 @@ const COMPLEX = 'Implement a rate limiter and explain why it is correct, step by
     assert.throws(() => readConfig({ PUBLIC_URL: 'example.com' }), /PUBLIC_URL/);
   });
 
-  await test('K3 Labs apps: sessions and the API key are shared, edits meet, and nothing is lost', async () => {
+  await test('Kuro Code apps: sessions and the API key are shared, edits meet, and nothing is lost', async () => {
     const { Store } = require('../electron/store');
     const { TeamClient } = require('../electron/team');
     const shot = await startServer({ ...config, port: 0, dataDir: path.join(tmp, 'apps'), filesDir: path.join(tmp, 'apps-files') }, { onLog: () => {} });

@@ -1,5 +1,5 @@
 'use strict';
-// Phone access: a small HTTPS server the K3 Labs iPhone app connects to.
+// Phone access: a small HTTPS server the Kuro Code iPhone app connects to.
 //
 // - It serves the same interface the desktop window shows, plus a bridge script that turns the
 //   desktop's window.k3.invoke / on calls into HTTPS requests and a live event stream.
@@ -166,7 +166,7 @@ class RemoteServer {
       cert = fs.readFileSync(cf, 'utf8');
       new crypto.X509Certificate(cert); // eslint-disable-line no-new
     } catch {
-      ({ key, cert } = makeCertificate(`K3 Labs on ${os.hostname()}`));
+      ({ key, cert } = makeCertificate(`Kuro Code on ${os.hostname()}`));
       fs.writeFileSync(kf, key, { mode: 0o600 });
       fs.writeFileSync(cf, cert);
     }

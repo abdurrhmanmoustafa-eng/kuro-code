@@ -76,7 +76,7 @@ class FunASR extends EventEmitter {
 
   // ---------------------------------------------------------------- install
   install() {
-    if (!this.supported) return Promise.reject(new Error('FunASR in K3 Labs needs 64-bit Windows. Pick another speech-to-text provider in Settings → Voice.'));
+    if (!this.supported) return Promise.reject(new Error('FunASR in Kuro Code needs 64-bit Windows. Pick another speech-to-text provider in Settings → Voice.'));
     if (this.job) return this.job.done;
     if (this.installed()) return Promise.resolve(this.status());
     const { fast, model, vad } = this.files;
@@ -165,7 +165,7 @@ class FunASR extends EventEmitter {
     fs.renameSync(part, to);
   }
 
-  // Takes the one program K3 Labs uses out of the zip, with the tar that comes with Windows.
+  // Takes the one program Kuro Code uses out of the zip, with the tar that comes with Windows.
   async unpack(kind) {
     const to = path.join(this.dir, kind);
     fs.mkdirSync(to, { recursive: true });

@@ -1,6 +1,6 @@
-// K3 Labs SDK example: run the agent from Node.js and watch what it does.
+// Kuro Code SDK example: run the agent from Node.js and watch what it does.
 //   node examples/sdk/basic.js /path/to/project
-// Uses the provider, model and API key saved in the K3 Labs app on this computer, or the
+// Uses the provider, model and API key saved in the Kuro Code app on this computer, or the
 // environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, ...).
 const { query } = require('../../sdk');
 

@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS runs (
   workflow_id   TEXT,                          -- kept after the workflow is deleted
   requested_by  TEXT NOT NULL REFERENCES users(id),
   executed_as   TEXT NOT NULL REFERENCES users(id),
-  key_mode      TEXT NOT NULL,                 -- individual | shared | app (run in someone's own K3 Labs)
+  key_mode      TEXT NOT NULL,                 -- individual | shared | app (run in someone's own Kuro Code)
   source        TEXT NOT NULL,                 -- workspace | app
   files_access  INTEGER NOT NULL,              -- 1: may read and change the shared folder
   model         TEXT NOT NULL,
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS activity (
   detail        TEXT NOT NULL                  -- JSON
 );
 
--- K3 Labs sessions people share. The conversation is in its own table so lists stay quick.
+-- Kuro Code sessions people share. The conversation is in its own table so lists stay quick.
 CREATE TABLE IF NOT EXISTS shared_sessions (
   id          TEXT PRIMARY KEY,
   owner       TEXT NOT NULL REFERENCES users(id),

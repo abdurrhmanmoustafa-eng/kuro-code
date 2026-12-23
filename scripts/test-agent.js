@@ -1,5 +1,5 @@
 'use strict';
-// End-to-end tests of the K3 Labs agent engine against the mock LLM server.
+// End-to-end tests of the Kuro Code agent engine against the mock LLM server.
 // Run: node scripts/test-agent.js
 const fs = require('fs');
 const http = require('http');
@@ -114,14 +114,14 @@ function tinyPng() {
     return { res, events, agent, approvals };
   }
 
-  console.log('\nK3 Labs engine tests\n');
+  console.log('\nKuro Code engine tests\n');
 
   for (const api of ['openai', 'anthropic']) {
     await test(`${api}: write/read/glob/edit/bash tool loop`, async () => {
       const cwd = tmpdir('basic');
       const before = mock.requests.length;
       const { res, events } = await run({ api, prompt: '#scenario:basic make a file', cwd });
-      assert.strictEqual(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hi from K3 Labs\n');
+      assert.strictEqual(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hi from Kuro Code\n');
       assert.match(res.text, /k3-ok/);
       const started = events.filter((e) => e.type === 'tool_start').map((e) => e.name);
       assert.deepStrictEqual(started, ['Write', 'Read', 'Glob', 'Edit', 'Bash']);
@@ -529,7 +529,7 @@ function tinyPng() {
     assert.deepStrictEqual(woke, [rec.id]);
     assert.strictEqual(parent.session.taskNotices.length, 1);
     // The next run (main.js starts one) begins with the notice.
-    const again = await parent.run([{ type: 'text', text: '[K3 Labs] a task finished' }], {});
+    const again = await parent.run([{ type: 'text', text: '[Kuro Code] a task finished' }], {});
     assert.strictEqual(again.text, 'WOKE true');
     assert.strictEqual(parent.session.taskNotices.length, 0);
   });
@@ -821,7 +821,7 @@ function tinyPng() {
     const turn = 'turn-1';
     // the agent writes hello.txt (new) during turn-1; keep.txt is edited in a later turn
     await run({ api: 'openai', prompt: '#scenario:basic make a file', cwd, services: { checkpoint: (f) => cps.record('s1', turn, f) } });
-    assert.strictEqual(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hi from K3 Labs\n');
+    assert.strictEqual(fs.readFileSync(path.join(cwd, 'hello.txt'), 'utf8'), 'Hi from Kuro Code\n');
     cps.record('s1', 'turn-2', path.join(cwd, 'keep.txt'));
     fs.writeFileSync(path.join(cwd, 'keep.txt'), 'changed\n');
     const preview = cps.preview('s1', turn);
@@ -1032,7 +1032,7 @@ function tinyPng() {
     for (const c of ['npm test', 'git status', 'ls -la', 'rm build/out.txt', 'node index.js']) assert.strictEqual(lvl(c), 'low', c);
   });
 
-  await test('permissions: credentials files and K3 Labs data are protected in every mode', async () => {
+  await test('permissions: credentials files and Kuro Code data are protected in every mode', async () => {
     const cwd = tmpdir('secret');
     fs.writeFileSync(path.join(cwd, '.env'), 'API_KEY=SECRET-VALUE-123\n');
     fs.writeFileSync(path.join(cwd, '.env.example'), 'API_KEY=\n');
@@ -1046,7 +1046,7 @@ function tinyPng() {
     // .env.example is not a secret
     const b = await run({ prompt: '#scenario:tool Read {"file_path": ".env.example"}', cwd, permissionMode: 'auto' });
     assert.strictEqual(b.approvals.length, 0);
-    // K3 Labs' own data folder: refused outright, no prompt, in any mode
+    // Kuro Code's own data folder: refused outright, no prompt, in any mode
     const c = await run({ prompt: `#scenario:tool Read ${JSON.stringify({ file_path: path.join(dataDir, 'keys.json') })}`, cwd, permissionMode: 'auto', services: { protectedPaths: [dataDir] } });
     assert.strictEqual(c.approvals.length, 0);
     assert.match(c.res.text, /own data folder/);
@@ -1298,7 +1298,7 @@ function tinyPng() {
     await headless.run(hlBase({ prompt: '#scenario:basic make it', cwd: d, canUseTool: async (q) => (asked.push(q.toolName), q.toolName === 'Write' ? { decision: 'allow' } : { decision: 'deny', message: 'NOPE-MARKER' }) }));
     assert.ok(asked.includes('Write') && asked.includes('Edit'), 'canUseTool decides each step');
     assert.ok(fs.existsSync(path.join(d, 'hello.txt')));
-    assert.strictEqual(fs.readFileSync(path.join(d, 'hello.txt'), 'utf8'), 'Hello from K3 Labs\n', 'the denied Edit did not happen');
+    assert.strictEqual(fs.readFileSync(path.join(d, 'hello.txt'), 'utf8'), 'Hello from Kuro Code\n', 'the denied Edit did not happen');
     assert.ok(r1.stopReason && r2.stopReason);
   });
 
@@ -1537,7 +1537,7 @@ function tinyPng() {
     assert.strictEqual(s.messages[1].content[0].text, 'Fix the bug');
     assert.deepStrictEqual(s.messages[2].content.map((b) => b.id), ['t1', 't2']);
     assert.deepStrictEqual(s.messages[3].content.map((b) => [b.toolUseId, b.content, b.isError]), [['t1', 'one', false], ['t2', 'two', true]]);
-    assert.match(s.messages[4].content[0].text, /^\[K3 Labs\]/);
+    assert.match(s.messages[4].content[0].text, /^\[Kuro Code\]/);
     assert.ok(!JSON.stringify(s).includes('rewound') && !JSON.stringify(s).includes('hidden'));
     // A copied session carries on with any provider.
     for (const api of ['openai', 'anthropic']) assert.match((await run({ api, prompt: 'hello again', history: JSON.parse(JSON.stringify(s.messages)) })).res.text, /^Done\.$/); // what the mock says when there is history
@@ -1551,6 +1551,14 @@ function tinyPng() {
     assert.strictEqual(imp.status().waiting, 0, 'a renamed copy is left alone');
     store.deleteSession('cc-aaaa-1');
     assert.strictEqual(imp.status().waiting, 0, 'a deleted copy does not come back');
+  });
+
+  await test('new name: data saved as K3 Labs is still used, and a new computer gets a Kuro Code folder', async () => {
+    const { userDataDir } = require('../electron/app-dirs');
+    const base = tmpdir('appdata');
+    assert.strictEqual(userDataDir(base), path.join(base, 'Kuro Code'));
+    fs.mkdirSync(path.join(base, 'K3 Labs'));
+    assert.strictEqual(userDataDir(base), path.join(base, 'K3 Labs'));
   });
 
   await mcp.closeAll();

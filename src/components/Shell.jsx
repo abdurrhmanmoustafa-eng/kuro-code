@@ -157,7 +157,7 @@ export function TopBar({ title, canRename, onRename, projectDir, collapsed, onTo
       <div className="spacer" />
       <FilterChip filter={filter} onCheck={() => api.invoke('guard:check')} onSettings={onFilterSettings} />
       {update && update.state === 'ready' && (
-        <button className="update-btn" onClick={onInstallUpdate} title={`Install version ${update.version}. K3 Labs closes and opens again.`}>
+        <button className="update-btn" onClick={onInstallUpdate} title={`Install version ${update.version}. Kuro Code closes and opens again.`}>
           <Download size={14} /> Update
         </button>
       )}
@@ -186,9 +186,9 @@ export function Welcome({ projectDir, recent, onPickFolder, onUseFolder, needsKe
     <div className="welcome fade-in">
       <Logo size={30} className="mark" />
       <h1>What should we build?</h1>
-      <p className="sub">K3 Labs reads your code, runs commands, edits files and brings in helper agents. Bring your own key, use any model.</p>
+      <p className="sub">Kuro Code reads your code, runs commands, edits files and brings in helper agents. Bring your own key, use any model.</p>
       <div className="project-row">
-        <button className="project-pill" onClick={onPickFolder} title={projectDir || 'K3 Labs works inside the folder you choose'}>
+        <button className="project-pill" onClick={onPickFolder} title={projectDir || 'Kuro Code works inside the folder you choose'}>
           <FolderOpen size={14} />
           <span className="ellip">{projectDir ? base(projectDir) : 'Open a project folder'}</span>
           <ChevronDown size={13} />

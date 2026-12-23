@@ -1,5 +1,5 @@
 'use strict';
-// K3 Labs' agent without the window: shared by the `k3` command line (electron/cli.js), the SDK
+// Kuro Code's agent without the window: shared by the `k3` command line (electron/cli.js), the SDK
 // (sdk/index.js) and CI jobs. It uses the same engine, settings, extensions, MCP servers, hooks,
 // permission rules and memory as the app, and saves its sessions where the app shows them.
 //
@@ -23,7 +23,7 @@ const pricing = require('./agent/pricing');
 const { Telemetry } = require('./telemetry');
 const VERSION = require('../package.json').version;
 
-const APP_NAME = 'K3 Labs';
+const { userDataDir } = require('./app-dirs');
 const MODES = ['plan', 'ask', 'acceptEdits', 'auto'];
 // API keys from the environment, for machines (CI) where the app's encrypted keys are not available.
 const ENV_KEYS = {
@@ -41,9 +41,9 @@ const ENV_KEYS = {
 
 function defaultUserData() {
   if (process.env.K3_USER_DATA) return process.env.K3_USER_DATA;
-  if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), APP_NAME);
-  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', APP_NAME);
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), APP_NAME);
+  if (process.platform === 'win32') return userDataDir(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'));
+  if (process.platform === 'darwin') return userDataDir(path.join(os.homedir(), 'Library', 'Application Support'));
+  return userDataDir(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'));
 }
 
 function keyFrom(provider, opts, store) {
@@ -194,9 +194,9 @@ async function run(opts = {}) {
           const r = await opts.canUseTool({ toolName: req.toolName, input: req.input, reason: req.reason, risk: req.risk });
           return r && r.decision === 'allow' ? { decision: 'allow' } : { decision: 'deny', by: 'policy', feedback: (r && r.message) || 'Not allowed by the caller.' };
         }
-        return { decision: 'deny', by: 'policy', feedback: `K3 Labs is running without a window, so no one can approve ${req.toolName}. Allow it with allowedTools (for example "${req.suggestion || req.toolName}") or a permission mode.` };
+        return { decision: 'deny', by: 'policy', feedback: `Kuro Code is running without a window, so no one can approve ${req.toolName}. Allow it with allowedTools (for example "${req.suggestion || req.toolName}") or a permission mode.` };
       },
-      askUser: async () => 'No one is available to answer (K3 Labs is running without a window). Make the most reasonable choice, say which you chose, and carry on.',
+      askUser: async () => 'No one is available to answer (Kuro Code is running without a window). Make the most reasonable choice, say which you chose, and carry on.',
     },
     messages: session ? session.messages : [],
     archive: session ? session.archive : [],

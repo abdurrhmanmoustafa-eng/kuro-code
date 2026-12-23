@@ -1,5 +1,5 @@
 'use strict';
-// The agent's browser: one real Chromium page that lives inside the K3 Labs window. It is drawn in
+// The agent's browser: one real Chromium page that lives inside the Kuro Code window. It is drawn in
 // the right-hand panel (or expanded over the chat), so you can watch every step the agent takes,
 // and because it is a real page you can click and type in it yourself. "Take control" pauses the
 // agent's browser actions until you hand it back, which is how you sign in to something for it.

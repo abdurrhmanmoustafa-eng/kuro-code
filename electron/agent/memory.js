@@ -37,7 +37,7 @@ class ProjectMemory {
   }
 
   save(cwd, notes) {
-    const body = `<!-- K3 Labs project memory for ${path.resolve(cwd || 'global')} -->\n${notes.map((n) => `- ${n}`).join('\n')}\n`;
+    const body = `<!-- Kuro Code project memory for ${path.resolve(cwd || 'global')} -->\n${notes.map((n) => `- ${n}`).join('\n')}\n`;
     fs.writeFileSync(this.file(cwd), body);
     return notes;
   }

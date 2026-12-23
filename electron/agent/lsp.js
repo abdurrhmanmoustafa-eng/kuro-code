@@ -90,7 +90,7 @@ class LspClient {
     this.proc.stdin.on('error', () => {});
     this.ready = this.request('initialize', {
       processId: process.pid,
-      clientInfo: { name: 'K3 Labs' },
+      clientInfo: { name: 'Kuro Code' },
       rootUri: toUri(this.root),
       rootPath: this.root,
       workspaceFolders: [{ uri: toUri(this.root), name: path.basename(this.root) }],

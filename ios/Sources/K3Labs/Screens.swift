@@ -37,7 +37,7 @@ struct PairView: View {
         VStack(spacing: 0) {
             Spacer(minLength: 30)
             Logo(size: 88)
-            Text("K3 Labs")
+            Text("Kuro Code")
                 .font(.system(size: 32, weight: .bold))
                 .padding(.top, 22)
             Text("Your coding agent, in your pocket. It runs on your PC; this app connects to it.")
@@ -48,7 +48,7 @@ struct PairView: View {
                 .padding(.horizontal, 36)
 
             VStack(alignment: .leading, spacing: 14) {
-                step(1, "On your PC, open K3 Labs › Settings › Phone.")
+                step(1, "On your PC, open Kuro Code › Settings › Phone.")
                 step(2, "Turn on **Let my phone connect**, then click **Pair a phone**.")
                 step(3, "Scan the QR code it shows.")
             }
@@ -152,7 +152,7 @@ struct OfflineView: View {
                 .font(.system(size: 22, weight: .semibold))
                 .multilineTextAlignment(.center)
                 .padding(.top, 22)
-            Text("K3 Labs needs to be open on the PC with phone access on, and this phone on the same Wi‑Fi (or both on Tailscale). Still trying…")
+            Text("Kuro Code needs to be open on the PC with phone access on, and this phone on the same Wi‑Fi (or both on Tailscale). Still trying…")
                 .font(.system(size: 15))
                 .foregroundStyle(Color.k3Muted)
                 .multilineTextAlignment(.center)

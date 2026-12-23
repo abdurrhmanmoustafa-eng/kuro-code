@@ -16,7 +16,7 @@ const { SharedSessions } = require('./shared-sessions');
 const { createRelay, MAX_REQUEST } = require('./llm');
 
 const MAX_BODY = 2 * 1024 * 1024;
-const MAX_SESSION = 48 * 1024 * 1024; // a shared K3 Labs session, compressed
+const MAX_SESSION = 48 * 1024 * 1024; // a shared Kuro Code session, compressed
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.json': 'application/json' };
 const HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -57,7 +57,7 @@ function createApp({ config, db, guard, log = () => {} }) {
   const local = (req) => isLoopback(req.socket.remoteAddress) && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '');
   const secure = (req) => app.proxied && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
   const address = (req) => (app.proxied && (req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',').pop().trim())) || req.socket.remoteAddress || '';
-  const fromApp = (req) => req.headers['x-k3-client'] === 'app'; // K3 Labs on someone's computer, not a browser
+  const fromApp = (req) => req.headers['x-k3-client'] === 'app'; // Kuro Code on someone's computer, not a browser
   const cookieName = (req) => (secure(req) ? '__Host-k3' : 'k3');
 
   function tokenOf(req) {
@@ -79,7 +79,7 @@ function createApp({ config, db, guard, log = () => {} }) {
   }
 
   function signIn(req, res, user) {
-    const device = fromApp(req) ? 'K3 Labs' : 'Browser';
+    const device = fromApp(req) ? 'Kuro Code' : 'Browser';
     const { token, maxAge } = ws.startSession(user.id, device);
     if (fromApp(req)) return { user: me(user), token };
     res.setHeader('Set-Cookie', `${cookieName(req)}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.round(maxAge / 1000)}${secure(req) ? '; Secure' : ''}`);

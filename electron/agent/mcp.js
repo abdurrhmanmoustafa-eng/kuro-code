@@ -245,7 +245,7 @@ class McpManager {
     ];
   }
 
-  // Tool objects in K3 Labs's tool format.
+  // Tool objects in Kuro Code's tool format.
   tools() {
     const out = [];
     for (const s of this.servers.values()) {

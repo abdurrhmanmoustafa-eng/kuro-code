@@ -16,7 +16,7 @@ extension UIColor {
     static let k3Bg = UIColor(red: 11 / 255, green: 11 / 255, blue: 12 / 255, alpha: 1)
 }
 
-/// The K3 Labs ensō: the same geometry as the desktop logo (src/components/Logo.jsx).
+/// The Kuro Code ensō: the same geometry as the desktop logo (src/components/Logo.jsx).
 /// A ring of radius 36 around (50, 50), less a circle of radius 24.5 around (55, 45), in a 100 box.
 struct Enso: Shape {
     func path(in rect: CGRect) -> Path {
@@ -36,7 +36,7 @@ struct Logo: View {
         Enso()
             .fill(Color(hex: 0xf4f4f5), style: FillStyle(eoFill: true))
             .frame(width: size, height: size)
-            .accessibilityLabel("K3 Labs")
+            .accessibilityLabel("Kuro Code")
     }
 }
 
@@ -44,7 +44,7 @@ struct Wordmark: View {
     var body: some View {
         HStack(spacing: 10) {
             Logo(size: 34)
-            (Text("K3").fontWeight(.bold) + Text(" Labs").fontWeight(.regular).foregroundColor(.k3Muted))
+            (Text("Kuro").fontWeight(.bold) + Text(" Code").fontWeight(.regular).foregroundColor(.k3Muted))
                 .font(.system(size: 26))
                 .foregroundStyle(Color.k3Text)
         }

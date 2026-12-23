@@ -94,7 +94,7 @@ function readEvents(res, count, timeout = 4000) {
 }
 
 (async () => {
-  console.log('\nK3 Labs phone server tests\n');
+  console.log('\nKuro Code phone server tests\n');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'k3-remote-'));
   const dist = path.join(dir, 'dist');
   fs.mkdirSync(path.join(dist, 'assets'), { recursive: true });

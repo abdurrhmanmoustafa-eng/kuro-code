@@ -10,7 +10,7 @@
 // or for UserPromptSubmit and SessionStart, plain text added as context). Exit 2: block; stderr is
 // the reason, given to the model. Any other exit code: a warning shown to the user.
 //
-// Sources: K3 Labs settings ("hooks"), ~/.k3labs/settings.json, ~/.claude/settings.json, enabled
+// Sources: Kuro Code settings ("hooks"), ~/.k3labs/settings.json, ~/.claude/settings.json, enabled
 // plugins (hooks/hooks.json), and the project's .k3labs/ and .claude/ settings files. Project hooks
 // run only once the user trusts the project, since they run commands on this computer.
 
@@ -65,7 +65,7 @@ function collect(hooksObj, source, extra = {}) {
 // listed (so the UI can show them) but marked inactive.
 function loadHooks({ settings = {}, cwd, home = os.homedir(), k3Home, extensions = null }) {
   const list = [];
-  list.push(...collect(settings.hooks, 'K3 Labs settings'));
+  list.push(...collect(settings.hooks, 'Kuro Code settings'));
   const trusted = isTrusted(settings, cwd);
   for (const f of settingsFiles({ cwd, home, k3Home: k3Home || (extensions && extensions.home), claudeCompat: settings.claudeCompat !== false })) {
     const j = readJson(f.file);
@@ -85,10 +85,10 @@ function loadHooks({ settings = {}, cwd, home = os.homedir(), k3Home, extensions
 class HookRunner {
   /**
    * @param {object} o
-   * @param {object} o.settings   K3 Labs settings
+   * @param {object} o.settings   Kuro Code settings
    * @param {string} o.cwd        project folder
    * @param {string} [o.home]   the user's home folder
-   * @param {string} [o.k3Home] K3 Labs' folder (~/.k3labs)
+   * @param {string} [o.k3Home] Kuro Code's folder (~/.k3labs)
    * @param {object} [o.extensions]  for plugin hooks
    * @param {string} [o.sessionId]
    * @param {string} [o.transcriptPath]

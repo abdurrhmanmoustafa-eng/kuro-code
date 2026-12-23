@@ -1,7 +1,7 @@
 'use strict';
-// Runs the K3 Labs window in self-test mode against the mock model server.
+// Runs the Kuro Code window in self-test mode against the mock model server.
 //   node scripts/selftest-ui.js                 -> tests the dev build (electron .)
-//   node scripts/selftest-ui.js path\to\K3 Labs.exe -> tests a packaged build
+//   node scripts/selftest-ui.js path\to\Kuro Code.exe -> tests a packaged build
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');

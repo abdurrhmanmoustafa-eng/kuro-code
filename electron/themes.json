@@ -4,5 +4,5 @@
   "mocha": { "name": "Warm Mocha", "about": "Warm, luxury, timeless", "colors": ["#211B1A", "#382A28", "#60433D", "#916B60", "#C1A094", "#E8D8CE"] },
   "forest": { "name": "Forest & Olive", "about": "Natural, organic, refined", "colors": ["#17251F", "#344B3A", "#65745A", "#A6A078", "#D6C99A", "#F1EBDD"] },
   "burgundy": { "name": "Burgundy Rose", "about": "Bold, romantic, fashion-forward", "colors": ["#1D1015", "#421B29", "#702B40", "#A64C61", "#D28B96", "#F1DDE0"] },
-  "graphite": { "name": "Graphite", "about": "The original K3 Labs look", "colors": ["#0B0B0C", "#1B1B1E", "#36363C", "#616168", "#9A9AA2", "#ECECEE"] }
+  "graphite": { "name": "Graphite", "about": "The original Kuro Code look", "colors": ["#0B0B0C", "#1B1B1E", "#36363C", "#616168", "#9A9AA2", "#ECECEE"] }
 }

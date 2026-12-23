@@ -1,8 +1,8 @@
 'use strict';
-// Runs a test copy of K3 Labs for the iPhone self-check: its own settings and sessions, the mock
+// Runs a test copy of Kuro Code for the iPhone self-check: its own settings and sessions, the mock
 // model server, a demo project, and phone access on. It writes a pairing link for the self-check
 // build of the iPhone app (ios/), then waits for that app to report back.
-//   node scripts/phone-test.js [--pairing-out file] [--port 47831] [--exe "path\to\K3 Labs.exe"] [--minutes 40]
+//   node scripts/phone-test.js [--pairing-out file] [--port 47831] [--exe "path\to\Kuro Code.exe"] [--minutes 40]
 // Reports and phone screenshots land in selftest-output/phone/.
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -25,7 +25,7 @@ const arg = (name, dflt) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'k3-phone-'));
   const project = path.join(tmp, 'demo-project');
   fs.mkdirSync(project);
-  fs.writeFileSync(path.join(project, 'README.md'), '# Demo project\n\nA small project for the K3 Labs phone test.\n');
+  fs.writeFileSync(path.join(project, 'README.md'), '# Demo project\n\nA small project for the Kuro Code phone test.\n');
   fs.writeFileSync(path.join(project, 'index.js'), 'console.log("hi");\n');
   const userData = path.join(tmp, 'userdata');
   fs.mkdirSync(userData, { recursive: true });
@@ -58,7 +58,7 @@ const arg = (name, dflt) => {
   const env = { ...process.env, K3_USER_DATA: userData, K3_HOME: path.join(tmp, 'k3-home'), K3_PHONE_TEST: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.K3_SELFTEST;
-  console.log(`Test copy of K3 Labs (${packaged ? exe : 'dev build'}), phone access on port ${port}`);
+  console.log(`Test copy of Kuro Code (${packaged ? exe : 'dev build'}), phone access on port ${port}`);
   const child = spawn(exe, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.on('exit', (code, signal) => console.log(`  app | exited at ${new Date().toLocaleTimeString()} with code ${code}${signal ? ` (${signal})` : ''}`));
   child.stdout.on('data', (d) => process.stdout.write(String(d).replace(/^(?=.)/gm, '  app | ')));
@@ -124,7 +124,7 @@ const arg = (name, dflt) => {
     await new Promise((r) => setTimeout(r, 3000));
     if (fs.existsSync(reports)) for (const f of fs.readdirSync(reports)) fs.copyFileSync(path.join(reports, f), path.join(out, f));
   } else {
-    console.log(child.exitCode === null ? `\nNo summary from the phone within ${minutes} minutes.` : '\nThe test copy of K3 Labs closed.');
+    console.log(child.exitCode === null ? `\nNo summary from the phone within ${minutes} minutes.` : '\nThe test copy of Kuro Code closed.');
   }
   child.kill();
   await mock.close?.();

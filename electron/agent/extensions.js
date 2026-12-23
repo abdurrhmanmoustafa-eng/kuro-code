@@ -1,7 +1,7 @@
 'use strict';
 // Skills, plugins, slash commands and subagent definitions.
 //
-// Layout (K3 Labs reads Claude Code's layout too, so existing skills and
+// Layout (Kuro Code reads Claude Code's layout too, so existing skills and
 // plugins work unchanged):
 //   ~/.k3labs/skills/<name>/SKILL.md        user skills
 //   ~/.k3labs/commands/<name>.md            user slash commands
@@ -370,7 +370,7 @@ class Extensions {
     return file;
   }
 
-  // Only definition files in the agents folders K3 Labs reads, never anything else.
+  // Only definition files in the agents folders Kuro Code reads, never anything else.
   isAgentFile(file, cwd) {
     const abs = path.resolve(String(file || ''));
     return abs.toLowerCase().endsWith('.md') && this.agentDirs(cwd).some((d) => path.dirname(abs).toLowerCase() === path.resolve(d).toLowerCase());

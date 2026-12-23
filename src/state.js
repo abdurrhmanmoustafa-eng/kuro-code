@@ -45,7 +45,7 @@ export function applyEvent(view, e) {
   const ag = agentOf(view, e.agentId);
   switch (e.type) {
     case 'model_changed':
-      if (e.fallback) view.items.push({ kind: 'notice', id: uid(), level: 'warn', backup: true, text: `${e.from} kept failing, so K3 Labs switched to your backup model, ${e.model}. It tries ${e.from} again in a few minutes.` });
+      if (e.fallback) view.items.push({ kind: 'notice', id: uid(), level: 'warn', backup: true, text: `${e.from} kept failing, so Kuro Code switched to your backup model, ${e.model}. It tries ${e.from} again in a few minutes.` });
       else if (e.restored) view.items.push({ kind: 'notice', id: uid(), level: 'info', text: `Trying your main model, ${e.model}, again.` });
       else view.items.push({ kind: 'notice', id: uid(), level: 'info', text: `Switched to ${e.model}. It takes over from the next step.` });
       view.activeModel = e.model;
@@ -302,8 +302,8 @@ export function viewFromSession(s) {
         view.items.push({ kind: 'compact', id: uid(), summary: texts[0] });
         continue;
       }
-      if (texts.some((t) => /^\[K3 Labs\] The previous run in this session was interrupted/.test(t))) view.items.push({ kind: 'notice', id: uid(), level: 'info', text: 'Resumed the interrupted run.' });
-      const shown = texts.map((t) => t.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1')).filter((t) => !/^\[Ultracode\]|^\[K3 Labs\]|^Your last response was cut off/.test(t));
+      if (texts.some((t) => /^\[(Kuro Code|K3 Labs)\] The previous run in this session was interrupted/.test(t))) view.items.push({ kind: 'notice', id: uid(), level: 'info', text: 'Resumed the interrupted run.' });
+      const shown = texts.map((t) => t.replace(/^<user-message>The user sent this while you were working:\n([\s\S]*)\n<\/user-message>$/, '$1')).filter((t) => !/^\[Ultracode\]|^\[(Kuro Code|K3 Labs)\]|^Your last response was cut off/.test(t));
       if (shown.length || atts.length) view.items.push({ kind: 'user', id: uid(), text: shown.join('\n\n'), attachments: attachmentsFromBlocks(atts), turnId: m.turnId });
     } else {
       const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');

@@ -1,8 +1,8 @@
 'use strict';
 // Auto-update from the GitHub releases named in package.json "build.publish". The installed app
 // checks shortly after launch, every half hour and when its window is used again, and downloads a new
-// version in the background. The Update button then does the rest: K3 Labs closes, the installer runs
-// without its window, and K3 Labs opens again. Nothing is installed without a click.
+// version in the background. The Update button then does the rest: Kuro Code closes, the installer runs
+// without its window, and Kuro Code opens again. Nothing is installed without a click.
 const { autoUpdater } = require('electron-updater');
 
 const EVERY_MS = 30 * 60 * 1000;

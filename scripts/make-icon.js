@@ -1,5 +1,5 @@
 'use strict';
-// Renders the K3 Labs app icon to resources/icon.png (1024px): a white ensō on a near-black tile.
+// Renders the Kuro Code app icon to resources/icon.png (1024px): a white ensō on a near-black tile.
 // Run with: npx electron scripts/make-icon.js [--preview out.png]
 //   --ios: also the iPhone app icon, ios/Icon.png (full-bleed: iOS rounds the corners itself)
 const { app, BrowserWindow } = require('electron');

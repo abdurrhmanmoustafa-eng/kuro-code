@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-// The K3 Labs iPhone app. Built and installed with xtool (https://github.com/xtool-org/xtool):
+// The Kuro Code iPhone app. Built and installed with xtool (https://github.com/xtool-org/xtool):
 //   xtool dev
 let package = Package(
     name: "K3Labs",

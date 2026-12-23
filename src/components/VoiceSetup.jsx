@@ -29,7 +29,7 @@ export function FunAsrInstall({ engine, onInstall, onCancel }) {
           <Download size={14} /> {engine.error ? 'Try again' : `Install FunASR (${mb(engine.size)})`}
         </button>
       ) : (
-        <div className="notice">FunASR in K3 Labs needs 64-bit Windows. Pick another speech-to-text provider in Settings → Voice.</div>
+        <div className="notice">FunASR in Kuro Code needs 64-bit Windows. Pick another speech-to-text provider in Settings → Voice.</div>
       )}
     </>
   );
@@ -50,7 +50,7 @@ export default function VoiceSetup({ engine, onInstall, onCancel, onClose }) {
         <p className="dock-text">FunASR is ready. Click the microphone and talk.</p>
       ) : (
         <>
-          <p className="dock-text">K3 Labs turns your voice into text with FunASR. It runs on your PC: it is free, needs no key, and your recordings stay here. It is downloaded once and understands English, Chinese, Japanese, Korean and Cantonese.</p>
+          <p className="dock-text">Kuro Code turns your voice into text with FunASR. It runs on your PC: it is free, needs no key, and your recordings stay here. It is downloaded once and understands English, Chinese, Japanese, Korean and Cantonese.</p>
           <FunAsrInstall engine={engine} onInstall={onInstall} onCancel={onCancel} />
         </>
       )}
